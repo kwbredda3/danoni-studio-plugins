@@ -1,0 +1,90 @@
+{
+  "format": 1,
+  "home": "https://github.com/kwbredda3/danoni-studio-plugins",
+  "request": "",
+  "plugins": [
+    {
+      "id": "chords-2d",
+      "file": "plugins/chords-2d.js",
+      "version": "1.0.0",
+      "sha256": "03b0f476e26642a50eb079cdcfe29d4d22a2a86483ddb1425a2b237ff7c01ee0",
+      "name": {
+        "ja": "二次元同時押しカウント",
+        "en": "2D chord count",
+        "ko": "2차원 동시 누름 카운트"
+      },
+      "description": {
+        "ja": "上の段と下の段を同時に押す組み合わせを、組み合わせごとに数えます（11L の WE3R と SDF など）",
+        "en": "Counts chords that hit both the upper row and the lower row at the same time, by combination (for example, WE3R with SDF on 11L)",
+        "ko": "윗줄과 아랫줄을 동시에 누르는 조합을 조합별로 셉니다(11L의 WE3R과 SDF 등)"
+      },
+      "keyModes": [
+        "11L"
+      ]
+    },
+    {
+      "id": "grid-check",
+      "file": "plugins/grid-check.js",
+      "version": "1.0.0",
+      "sha256": "9a8e640ee8396ca801437a0f195ece9d869030b093037c822305c10352542fa1",
+      "name": {
+        "ja": "グリッドのチェック",
+        "en": "Grid check",
+        "ko": "그리드 체크"
+      },
+      "description": {
+        "ja": "指定したグリッドに乗っていないノートを探して、選びます",
+        "en": "Finds the notes that are off the given grid and selects them",
+        "ko": "지정한 그리드에 맞지 않는 노트를 찾아서 선택합니다"
+      }
+    },
+    {
+      "id": "mirror",
+      "file": "plugins/mirror.js",
+      "version": "1.0.0",
+      "sha256": "3fe3557d9710ee3f635b06e5ba8e4f0507cdb944bebb162daf64fe42095dfea4",
+      "name": {
+        "ja": "反転",
+        "en": "Mirror",
+        "ko": "반전"
+      },
+      "description": {
+        "ja": "選んだノート（選んでいなければ全部）を、選んだレーンの中で左右に反転します",
+        "en": "Flips the selected notes (all notes if none are selected) left to right within the chosen lanes",
+        "ko": "선택한 노트(선택하지 않았으면 전체)를 고른 레인 안에서 좌우로 반전합니다"
+      }
+    },
+    {
+      "id": "pattern-bias",
+      "file": "plugins/pattern-bias.js",
+      "version": "1.0.0",
+      "sha256": "2c08a370e4b34ea3c301650a7ff2b506227067bec6ac8bdbc5780a966b837164",
+      "name": {
+        "ja": "パターンの偏り",
+        "en": "Pattern bias",
+        "ko": "패턴 쏠림"
+      },
+      "description": {
+        "ja": "選んだレーンのパターンを数えて、多いパターンと、同じパターンが続く場所を出します",
+        "en": "Counts the note patterns in the chosen lanes and shows the most common ones and the places where one pattern repeats",
+        "ko": "고른 레인의 배치 패턴을 세어, 많이 나오는 패턴과 같은 패턴이 이어지는 곳을 보여 줍니다"
+      }
+    },
+    {
+      "id": "random",
+      "file": "plugins/random.js",
+      "version": "1.0.0",
+      "sha256": "a374a04f97525201ae3ff9972d99120a41698e8f9a7076ffc4a3806a9e1f4560",
+      "name": {
+        "ja": "ランダム",
+        "en": "Random",
+        "ko": "랜덤"
+      },
+      "description": {
+        "ja": "選んだノート（選んでいなければ全部）を、選んだレーンの中でランダムに置き直します。押すたびに結果が変わります",
+        "en": "Shuffles the selected notes (all notes if none are selected) within the chosen lanes. The result is different every time you press the button",
+        "ko": "선택한 노트(선택하지 않았으면 전체)를 고른 레인 안에서 무작위로 다시 배치합니다. 누를 때마다 결과가 달라집니다"
+      }
+    }
+  ]
+}

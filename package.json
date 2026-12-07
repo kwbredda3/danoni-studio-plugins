@@ -1,0 +1,10 @@
+{
+  "name": "danoni-studio-plugins",
+  "private": true,
+  "type": "module",
+  "description": "Danoni Studio (Dancing Onigiri chart editor) plugins",
+  "scripts": {
+    "test": "node --test",
+    "catalog": "node tools/build-catalog.mjs"
+  }
+}
