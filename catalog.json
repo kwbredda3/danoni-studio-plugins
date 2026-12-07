@@ -39,6 +39,22 @@
       }
     },
     {
+      "id": "lyrics-fade",
+      "file": "plugins/lyrics-fade.js",
+      "version": "1.0.0",
+      "sha256": "b7ddf5220056fd4a6fba67bc0e1055b62a5d616dc7d596c899301ac649243263",
+      "name": {
+        "ja": "歌詞のフェード",
+        "en": "Lyric fades",
+        "ko": "가사 페이드"
+      },
+      "description": {
+        "ja": "歌詞に、フェードイン・フェードアウトをまとめて付けます",
+        "en": "Adds fade-in and fade-out to many lyrics at once",
+        "ko": "가사에 페이드 인, 페이드 아웃을 한꺼번에 넣습니다"
+      }
+    },
+    {
       "id": "mirror",
       "file": "plugins/mirror.js",
       "version": "1.0.0",

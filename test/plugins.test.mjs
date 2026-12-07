@@ -221,3 +221,169 @@ test('二次元同時押しカウント: 段のレーンは変えられる。フ
   const r = await runPlugin(pluginFile('chords-2d'), makeCtx({ notes, params: { upper: [0], lower: [2] } }));
   assert.deepEqual(r.report.table.rows, [['S + F', 1]]);
 });
+
+// ---- 歌詞のフェード ----
+
+/** 返ってきた words を、id → [fadeIn, fadeOut] にする */
+const fadesOf = r => Object.fromEntries((r.words ?? []).map(w => [w.id, [w.fadeIn, w.fadeOut]]));
+
+test('歌詞のフェード: 歌詞の行にだけ、入力欄の長さを入れる（コマンドの行・空の歌詞は飛ばす）。返すのは、番号と数だけ', async () => {
+  const words = [
+    { at: [1], text: 'あいう' }, // id 1
+    { at: [2], text: '[fadein]' }, // id 2（利用者が置いたコマンド）
+    { at: [3], text: 'かきく' }, // id 3
+    { at: [4], text: '' }, // id 4（消すための行）
+    { at: [5], text: 'さしす' }, // id 5（次の歌詞が無い）
+  ];
+  const r = await runPlugin(pluginFile('lyrics-fade'), makeCtx({ words, params: { fadeIn: 12, fadeOut: 8 } }), 'add');
+  // 5 は、次の歌詞が無いので、フェードアウトは付けない（フェードインだけ）
+  assert.deepEqual(fadesOf(r), { 1: [12, 8], 3: [12, 8], 5: [12, 0] });
+  for (const w of r.words) assert.deepEqual(Object.keys(w).sort(), ['fadeIn', 'fadeOut', 'id']);
+  assert.deepEqual(r.report.summary, [
+    'フェードを入れた歌詞: 3',
+    '次の歌詞が無いので、フェードアウトを付けなかった歌詞: 1（消えるタイミングが決まりません。あとに空の歌詞を置くと、そこで消えます）',
+    '空の歌詞（消すための行）は飛ばしました: 1',
+  ]);
+  assert.deepEqual(r.report.items.map(i => [i.measure, i.text]), [[5, 'フェードアウトなし（次の歌詞がありません）']]);
+  assert.equal(r.notes, undefined);
+});
+
+test('歌詞のフェード: 次の歌詞までが短いときは、収まる長さに縮める（割合のまま）。外せば、そのまま入れる', async () => {
+  // 1 小節 = 120 フレーム。2 つ目は 30 フレームあと（1/4 小節）
+  const words = [{ at: [1], text: 'A' }, { at: [1, 1, 4], text: 'B' }, { at: [3], text: 'C' }];
+  const fit = await runPlugin(pluginFile('lyrics-fade'), makeCtx({ words, params: { fadeIn: 40, fadeOut: 20 } }), 'add');
+  // A: 30 フレームに 40 + 20 は入らない → 20 + 10。B: 次まで 210 フレームあるので、そのまま
+  assert.deepEqual(fadesOf(fit), { 1: [20, 10], 2: [40, 20], 3: [40, 0] });
+  assert.deepEqual(fit.report.items.map(i => i.text), ['縮めました（フェードイン 20・フェードアウト 10）', 'フェードアウトなし（次の歌詞がありません）']);
+  const raw = await runPlugin(pluginFile('lyrics-fade'), makeCtx({ words, params: { fadeIn: 40, fadeOut: 20, fit: false } }), 'add');
+  assert.deepEqual(fadesOf(raw)[1], [40, 20]);
+  // 片方だけなら、もう片方のぶんまで使える
+  const one = await runPlugin(pluginFile('lyrics-fade'), makeCtx({ words, params: { fadeIn: 40, fadeOut: 0 } }), 'add');
+  assert.deepEqual(fadesOf(one)[1], [30, 0]);
+});
+
+test('歌詞のフェード: 縮めるのは、入れる長さだけ。0 の欄（いまのまま）は動かさない。いまのフェードで埋まっていたら、その歌詞は変えずに知らせる', async () => {
+  // A の次の歌詞 B は 20 フレームあと（1/6 小節）
+  const at = (fadeIn, fadeOut) => [{ at: [1], text: 'A', fadeIn, fadeOut }, { at: [1, 1, 6], text: 'B' }, { at: [3], text: 'C' }];
+  // いまのフェードイン 15 は動かさず、フェードアウト 10 を、残りの 5 に縮める
+  const out = await runPlugin(pluginFile('lyrics-fade'), makeCtx({ words: at(15, 0), params: { fadeIn: 0, fadeOut: 10 } }), 'add');
+  assert.deepEqual(fadesOf(out)[1], [15, 5]);
+  assert.equal(out.report.items[0].text, '縮めました（フェードイン 15・フェードアウト 5）');
+  // 逆も同じ（いまのフェードアウト 15 は動かさない）
+  const inn = await runPlugin(pluginFile('lyrics-fade'), makeCtx({ words: at(0, 15), params: { fadeIn: 10, fadeOut: 0 } }), 'add');
+  assert.deepEqual(fadesOf(inn)[1], [5, 15]);
+  // いまのフェードイン 100 で埋まっている: A は変えない（返さない）。結果に出す
+  const full = await runPlugin(pluginFile('lyrics-fade'), makeCtx({ words: at(100, 0), params: { fadeIn: 0, fadeOut: 10 } }), 'add');
+  assert.equal(fadesOf(full)[1], undefined);
+  assert.equal(full.report.items[0].text, '付けられませんでした（いまのフェードで、次の歌詞までが埋まっています）');
+  assert.ok(full.report.summary.includes('いまのフェードで次の歌詞までが埋まっていて、付けられなかった歌詞: 1'));
+  assert.ok(!full.report.summary.some(s => s.startsWith('次の歌詞までが短くて')));
+});
+
+test('歌詞のフェード: 「開始と同時」の歌詞は、0 フレームから出ているものとして数える', async () => {
+  // A は 1 小節目（120 フレーム）に置いた「開始と同時」の歌詞。次の B は 1 小節と 1/4（150 フレーム）
+  const words = [{ at: [1], text: 'A', atStart: true }, { at: [1, 1, 4], text: 'B' }, { at: [3], text: 'C' }];
+  // 出ているのは 0〜150 の 150 フレーム: 100 + 50 は収まる（置いた位置から数えた 30 フレームだと、縮めてしまう）
+  const wide = await runPlugin(pluginFile('lyrics-fade'), makeCtx({ words, params: { fadeIn: 100, fadeOut: 50 } }), 'add');
+  assert.deepEqual(fadesOf(wide)[1], [100, 50]);
+  // 両方で 150 を超えるときは、割合のまま縮める
+  const both = await runPlugin(pluginFile('lyrics-fade'), makeCtx({ words, params: { fadeIn: 200, fadeOut: 100 } }), 'add');
+  assert.deepEqual(fadesOf(both)[1], [100, 50]);
+});
+
+test('歌詞のフェード: 途中に置いた「開始と同時」の歌詞は、前の歌詞の「次」にならない（0 フレームで出て、あとの歌詞に差し替えられる）', async () => {
+  // B（1 小節目 = 120）・A（2 小節目に置いた「開始と同時」= 0）・C（3 小節目 = 360）
+  const words = [{ at: [1], text: 'B' }, { at: [2], text: 'A', atStart: true }, { at: [3], text: 'C' }];
+  const r = await runPlugin(pluginFile('lyrics-fade'), makeCtx({ words, params: { fadeIn: 100, fadeOut: 100 } }), 'add');
+  // A は 0〜120（B まで）: 100 + 100 は入らない → 60 + 60。B は 120〜360（C まで）: そのまま
+  assert.deepEqual(fadesOf(r), { 1: [100, 100], 2: [60, 60], 3: [100, 0] });
+});
+
+test('歌詞のフェード: 両方を縮めるときも、どちらも 1 フレームは残す（0 にすると、いまのフェードが外れる）。入らないときは、その歌詞を変えない', async () => {
+  // A の次の B は 30 フレームあと。いまのフェードイン 3
+  const words = [{ at: [1], text: 'A', fadeIn: 3 }, { at: [1, 1, 4], text: 'B' }, { at: [3], text: 'C' }];
+  const r = await runPlugin(pluginFile('lyrics-fade'), makeCtx({ words, params: { fadeIn: 1, fadeOut: 60 } }), 'add');
+  assert.deepEqual(fadesOf(r)[1], [1, 29]);
+  // 次の歌詞が 1 フレームあと: 2 つは入らない → 変えずに知らせる
+  const tight = [{ at: [1], text: 'A', fadeIn: 3 }, { at: [1, 1, 120], text: 'B' }, { at: [3], text: 'C' }];
+  const t1 = await runPlugin(pluginFile('lyrics-fade'), makeCtx({ words: tight, params: { fadeIn: 10, fadeOut: 10 } }), 'add');
+  assert.equal(fadesOf(t1)[1], undefined);
+  assert.equal(t1.report.items[0].text, '付けられませんでした（いまのフェードで、次の歌詞までが埋まっています）');
+});
+
+test('歌詞のフェード: 縮めた結果が、いまの値と同じなら、縮めたと数えない（押すたびに出さない）。「変えない」で飛ばした歌詞も数を出す', async () => {
+  const words = [{ at: [1], text: 'A', fadeIn: 20, fadeOut: 10 }, { at: [1, 1, 4], text: 'B' }, { at: [3], text: 'C', fadeIn: 5 }, { at: [5], text: 'D' }];
+  const r = await runPlugin(pluginFile('lyrics-fade'), makeCtx({ words, params: { fadeIn: 40, fadeOut: 20 } }), 'add');
+  // A: 30 フレームに縮めると 20 + 10 ＝ いまと同じ
+  assert.equal(fadesOf(r)[1], undefined);
+  assert.ok(!r.report.summary.some(s => s.startsWith('次の歌詞までが短くて')));
+  assert.ok(!r.report.items.some(i => i.measure === 1));
+  const k = await runPlugin(pluginFile('lyrics-fade'), makeCtx({ words, params: { fadeIn: 40, fadeOut: 20, keep: true } }), 'add');
+  assert.ok(k.report.summary.includes('もうフェードが付いていて、変えなかった歌詞: 2'));
+});
+
+test('歌詞のフェード: 0 の欄は、いまの値を変えない。「もう付いている歌詞は変えない」を入れると、付いている歌詞を飛ばす', async () => {
+  const words = [{ at: [1], text: 'A', fadeIn: 5, fadeOut: 6 }, { at: [3], text: 'B' }, { at: [5], text: 'C' }];
+  const r = await runPlugin(pluginFile('lyrics-fade'), makeCtx({ words, params: { fadeIn: 0, fadeOut: 9 } }), 'add');
+  assert.deepEqual(fadesOf(r), { 1: [5, 9], 2: [0, 9] });
+  const keep = await runPlugin(pluginFile('lyrics-fade'), makeCtx({ words, params: { fadeIn: 12, fadeOut: 9, keep: true } }), 'add');
+  assert.deepEqual(fadesOf(keep), { 2: [12, 9], 3: [12, 0] });
+  // 変わらない歌詞は返さない
+  const same = await runPlugin(pluginFile('lyrics-fade'), makeCtx({ words: [{ at: [1], text: 'A', fadeIn: 10, fadeOut: 10 }, { at: [3], text: '' }], params: {} }), 'add');
+  assert.deepEqual(same.words, []);
+});
+
+test('歌詞のフェード: 対象は、全部・選んでいるノートの範囲・カーソルから後ろ', async () => {
+  const words = [{ at: [1], text: 'A' }, { at: [2], text: 'B' }, { at: [3], text: 'C' }, { at: [4], text: 'D' }];
+  const notes = [{ lane: 0, at: [2], selected: true }, { lane: 1, at: [3], selected: true }, { lane: 2, at: [6] }];
+  const sel = await runPlugin(pluginFile('lyrics-fade'), makeCtx({ words, notes, params: { scope: 'selection' } }), 'add');
+  assert.deepEqual(Object.keys(fadesOf(sel)), ['2', '3']);
+  const after = await runPlugin(pluginFile('lyrics-fade'), makeCtx({ words, cursor: [3], params: { scope: 'after' } }), 'add');
+  assert.deepEqual(Object.keys(fadesOf(after)), ['3', '4']);
+  // ノートを選んでいないのに「範囲」なら、何もしないで知らせる
+  const none = await runPlugin(pluginFile('lyrics-fade'), makeCtx({ words, params: { scope: 'selection' } }), 'add');
+  assert.equal(none.words, undefined);
+  assert.match(none.message, /ノートを選んでいません/);
+});
+
+test('歌詞のフェード: 言語と段ごとに、次の歌詞を見る（別の段・別の言語の歌詞は、次の歌詞にならない）', async () => {
+  const words = [
+    { at: [1], text: 'A', depth: 0 },
+    { at: [1, 1, 4], text: 'B', depth: 1 }, // 別の段
+    { at: [1, 1, 2], text: 'C', depth: 0, locale: 'En' }, // 別の言語
+    { at: [3], text: 'D', depth: 0 },
+  ];
+  const r = await runPlugin(pluginFile('lyrics-fade'), makeCtx({ words, params: { fadeIn: 50, fadeOut: 50 } }), 'add');
+  // A の次は D（240 フレームあと）なので、縮めない。B・C は、同じ段・同じ言語の次が無い
+  assert.deepEqual(fadesOf(r), { 1: [50, 50], 2: [50, 0], 3: [50, 0], 4: [50, 0] });
+});
+
+test('歌詞のフェード: 「外す」は、対象のうち、フェードが付いている歌詞を 0 にする', async () => {
+  const words = [{ at: [1], text: 'A', fadeIn: 5 }, { at: [2], text: 'B' }, { at: [3], text: 'C', fadeOut: 7 }, { at: [4], text: '[fadeout]' }];
+  const r = await runPlugin(pluginFile('lyrics-fade'), makeCtx({ words }), 'remove');
+  assert.deepEqual(fadesOf(r), { 1: [0, 0], 3: [0, 0] });
+  assert.deepEqual(r.report.summary, ['フェードを外した歌詞: 2']);
+  const after = await runPlugin(pluginFile('lyrics-fade'), makeCtx({ words, cursor: [2], params: { scope: 'after' } }), 'remove');
+  assert.deepEqual(fadesOf(after), { 3: [0, 0] });
+});
+
+test('歌詞のフェード: 歌詞を渡さないエディタ（前のバージョン）・歌詞の無い譜面では、何も返さずに知らせる', async () => {
+  const old = makeCtx({});
+  delete old.chart.words;
+  for (const action of ['add', 'remove']) {
+    const r = await runPlugin(pluginFile('lyrics-fade'), old, action);
+    assert.equal(r.words, undefined);
+    assert.match(r.message, /新しいバージョン/);
+    const empty = await runPlugin(pluginFile('lyrics-fade'), makeCtx({}), action);
+    assert.equal(empty.words, undefined);
+    assert.equal(empty.message, '対象の歌詞がありません');
+  }
+});
+
+test('歌詞のフェード: 3 つの言語で、同じ結果（文字だけが違う）', async () => {
+  const words = [{ at: [1], text: 'A' }, { at: [1, 1, 4], text: 'B' }];
+  const runs = await Promise.all(['ja', 'en', 'ko'].map(lang => runPlugin(pluginFile('lyrics-fade'), makeCtx({ words, lang, params: { fadeIn: 40, fadeOut: 20 } }), 'add')));
+  for (const r of runs) assert.deepEqual(r.words, runs[0].words);
+  assert.match(runs[1].report.summary[0], /^Lyrics given a fade: 2$/);
+  assert.match(runs[2].report.summary[0], /^페이드를 넣은 가사: 2$/);
+});
