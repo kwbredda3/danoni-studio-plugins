@@ -27,7 +27,7 @@ Plugins for Danoni Studio, a chart editor for Dancing☆Onigiri. Open **Options 
 
 ## 欲しい機能があるとき
 
-Discord サーバーのエディターのチャンネルに書いてください。エディタのプラグインのパネルにある「欲しい機能を要望する」からも開けます。
+[Discord サーバー](https://discord.gg/YVWUdUGyMy)のエディターのチャンネルに書いてください。エディタのプラグインのパネルにある「欲しい機能を要望する」からも開けます。
 
 ## 作る人向け
 
@@ -50,3 +50,7 @@ Discord サーバーのエディターのチャンネルに書いてください
 | `docs/api.md` | プラグインの作り方 |
 | `test/` | 試験（`harness.mjs` が、エディタの代わりに譜面を渡す） |
 | `tools/build-catalog.mjs` | 一覧を作る道具 |
+
+## ライセンス
+
+[MIT License](LICENSE)

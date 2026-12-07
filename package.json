@@ -1,6 +1,7 @@
 {
   "name": "danoni-studio-plugins",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "Danoni Studio (Dancing Onigiri chart editor) plugins",
   "scripts": {
