@@ -101,6 +101,22 @@
         "en": "Shuffles the selected notes (all notes if none are selected) within the chosen lanes. The result is different every time you press the button",
         "ko": "선택한 노트(선택하지 않았으면 전체)를 고른 레인 안에서 무작위로 다시 배치합니다. 누를 때마다 결과가 달라집니다"
       }
+    },
+    {
+      "id": "sprite-animation",
+      "file": "plugins/sprite-animation.js",
+      "version": "1.0.0",
+      "sha256": "8cda3c44d9b0fae1f09e8cd4f555bb309306ad777ee002ebad2e74520e1e4678",
+      "name": {
+        "ja": "背景・マスクのアニメーション",
+        "en": "Background/mask animation",
+        "ko": "배경·마스크 애니메이션"
+      },
+      "description": {
+        "ja": "背景・マスクの行に、同じアニメーションをまとめて付けます",
+        "en": "Applies the same animation to background/mask lines all at once",
+        "ko": "배경·마스크 행에 같은 애니메이션을 한꺼번에 넣습니다"
+      }
     }
   ]
 }

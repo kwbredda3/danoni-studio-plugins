@@ -387,3 +387,124 @@ test('歌詞のフェード: 3 つの言語で、同じ結果（文字だけが�
   assert.match(runs[1].report.summary[0], /^Lyrics given a fade: 2$/);
   assert.match(runs[2].report.summary[0], /^페이드를 넣은 가사: 2$/);
 });
+
+// ---- 背景・マスクのアニメーション ----
+
+/** 返ってきた sprites を { id: [名前, 長さ] } に */
+const animsOf = r => Object.fromEntries((r.sprites ?? []).map(e => [e.id, [e.animationName, e.animationDuration]]));
+/** 背景の画像 3 つ（fade_ が 2 つ）・マスクの画像・マスクのテキスト・色つきオブジェクト・変形の行・深度 ALL の行 */
+const SPRITES = [
+  { id: 1, kind: 'back', at: [1], path: 'img/fade_a.png' },
+  { id: 2, kind: 'back', at: [2], path: 'img/FADE_b.PNG', animationName: 'spinX', animationDuration: '10' },
+  { id: 3, kind: 'back', at: [3], path: 'img/other.png' },
+  { id: 4, kind: 'mask', at: [4], path: 'img/fade_mask.png', locale: 'Ja' },
+  { id: 5, kind: 'mask', at: [5], path: 'fade_ のテキスト' },
+  { id: 6, kind: 'back', at: [6], path: '[c]0/#ff0000' },
+  { id: 7, kind: 'back', at: [7], path: '[t]rotate(5deg)' },
+  { id: 8, kind: 'mask', at: [8], depth: 'ALL', path: 'img/fade_all.png' },
+];
+
+test('背景・マスクのアニメーション: パスに含む文字（大文字・小文字は区別しない）で絞り、選んだアニメーションと長さを入れる。返すのは、番号と名前と長さだけ', async () => {
+  const ctx = makeCtx({ sprites: SPRITES, params: { match: 'fade_', anim: 'fadeIn0', len: 45 } });
+  const r = await runPlugin(pluginFile('sprite-animation'), ctx, 'add');
+  // 画像の行だけ（テキスト・色つきオブジェクトは既定で外す。変形・深度 ALL は付けられない）。言語の違う行も入る
+  assert.deepEqual(animsOf(r), { 1: ['fadeIn0', 45], 2: ['fadeIn0', 45], 4: ['fadeIn0', 45] });
+  for (const e of r.sprites) assert.deepEqual(Object.keys(e).sort(), ['animationDuration', 'animationName', 'id']);
+  assert.deepEqual(r.report.summary, ['アニメーションを付けた行: 3', '画像でないので変えなかった行（テキスト・色つきオブジェクト）: 1']);
+  assert.equal(r.report.items.length, 3);
+  assert.deepEqual(r.report.items[0], { measure: 1, n: 0, d: 1, text: 'back img/fade_a.png' });
+});
+
+test('背景・マスクのアニメーション: 背景だけ・マスクだけ。画像だけを外すと、テキスト・色つきオブジェクトにも付ける', async () => {
+  const run = params => runPlugin(pluginFile('sprite-animation'), makeCtx({ sprites: SPRITES, params: { anim: 'spinY', len: 20, ...params } }), 'add');
+  assert.deepEqual(Object.keys(animsOf(await run({ kind: 'back' }))), ['1', '2', '3']);
+  assert.deepEqual(Object.keys(animsOf(await run({ kind: 'mask' }))), ['4']);
+  assert.deepEqual(Object.keys(animsOf(await run({ imagesOnly: false }))), ['1', '2', '3', '4', '5', '6']);
+  assert.deepEqual(Object.keys(animsOf(await run({ kind: 'mask', match: 'FADE_', imagesOnly: false }))), ['4', '5']);
+});
+
+test('背景・マスクのアニメーション: 右側のレーンで行を選んでいれば、選んだ行だけ（ほかの絞り込みも効く）', async () => {
+  const sprites = SPRITES.map(e => ({ ...e, selected: e.id === 3 || e.id === 4 || e.id === 7 }));
+  const r = await runPlugin(pluginFile('sprite-animation'), makeCtx({ sprites, params: { anim: 'blur', len: 30 } }), 'add');
+  assert.deepEqual(animsOf(r), { 3: ['blur', 30], 4: ['blur', 30] });
+  assert.equal(r.report.summary[0], '右側のレーンで選んでいる行だけを対象にしました: 2');
+  // 選んだ行が絞り込みに 1 つも合わなければ、何も返さずに知らせる（選んでいない行には付けない）
+  const none = await runPlugin(pluginFile('sprite-animation'), makeCtx({ sprites, params: { anim: 'blur', match: 'zzz' } }), 'add');
+  assert.equal(none.sprites, undefined);
+  assert.match(none.message, /対象の行がありません/);
+});
+
+test('背景・マスクのアニメーション: もう同じものが付いている行は返さない。「付いている行は変えない」を入れると、別のアニメーションの行も飛ばす', async () => {
+  const sprites = [
+    { id: 1, at: [1], path: 'a.png', animationName: 'blur', animationDuration: '30' },
+    { id: 2, at: [2], path: 'b.png', animationName: 'spinX', animationDuration: '5' },
+    { id: 3, at: [3], path: 'c.png' },
+  ];
+  const r = await runPlugin(pluginFile('sprite-animation'), makeCtx({ sprites, params: { anim: 'blur', len: 30 } }), 'add');
+  assert.deepEqual(animsOf(r), { 2: ['blur', 30], 3: ['blur', 30] });
+  assert.deepEqual(r.report.summary, ['アニメーションを付けた行: 2', 'もう同じアニメーションが付いていた行: 1']);
+  const keep = await runPlugin(pluginFile('sprite-animation'), makeCtx({ sprites, params: { anim: 'blur', len: 30, keep: true } }), 'add');
+  assert.deepEqual(animsOf(keep), { 3: ['blur', 30] });
+  assert.deepEqual(keep.report.summary, ['アニメーションを付けた行: 1', 'もう同じアニメーションが付いていた行: 1', 'もうアニメーションが付いていて、変えなかった行: 1']);
+});
+
+test('背景・マスクのアニメーション: アニメーションを選んでいない・選択肢に無い名前なら、何も返さずに知らせる。長さは 1 フレーム以上の整数にする', async () => {
+  for (const anim of [undefined, '', 'fadeIn', 'notInWork']) {
+    const r = await runPlugin(pluginFile('sprite-animation'), makeCtx({ sprites: SPRITES, params: anim === undefined ? {} : { anim } }), 'add');
+    assert.equal(r.sprites, undefined, String(anim));
+    assert.equal(r.message, 'アニメーションを選んでください');
+  }
+  // 作品の CSS の名前（エディタが選択肢に入れたもの）は使える
+  const own = await runPlugin(pluginFile('sprite-animation'), makeCtx({ sprites: SPRITES, animations: ['myFade', 'fadeIn0'], params: { anim: 'myFade', len: 12.6 } }), 'add');
+  assert.deepEqual(animsOf(own)[1], ['myFade', 13]);
+  const zero = await runPlugin(pluginFile('sprite-animation'), makeCtx({ sprites: SPRITES, params: { anim: 'blur', len: 0 } }), 'add');
+  assert.deepEqual(animsOf(zero)[1], ['blur', 1]);
+});
+
+test('背景・マスクのアニメーション: 「外す」は、対象のうち、アニメーションの付いている行の名前と長さを空にする', async () => {
+  const sprites = [
+    { id: 1, at: [1], path: 'fade_a.png', animationName: 'blur', animationDuration: '30' },
+    { id: 2, at: [2], path: 'fade_b.png' },
+    { id: 3, at: [3], path: 'c.png', animationDuration: '20' },
+    { id: 4, at: [4], path: 'x.png', animationName: 'spinX' },
+  ];
+  const r = await runPlugin(pluginFile('sprite-animation'), makeCtx({ sprites }), 'remove');
+  assert.deepEqual(animsOf(r), { 1: ['', ''], 3: ['', ''], 4: ['', ''] });
+  assert.deepEqual(r.report.summary, ['アニメーションを外した行: 3']);
+  const fade = await runPlugin(pluginFile('sprite-animation'), makeCtx({ sprites, params: { match: 'FADE' } }), 'remove');
+  assert.deepEqual(animsOf(fade), { 1: ['', ''] });
+});
+
+test('背景・マスクのアニメーション: 背景・マスクを渡さないエディタ（前のバージョン）・行の無い譜面では、何も返さずに知らせる', async () => {
+  const noSprites = makeCtx({});
+  delete noSprites.chart.sprites;
+  const noList = makeCtx({ sprites: SPRITES });
+  delete noList.animations;
+  for (const action of ['add', 'remove']) {
+    for (const old of [noSprites, noList]) {
+      const r = await runPlugin(pluginFile('sprite-animation'), { ...old, params: { anim: 'blur' } }, action);
+      assert.equal(r.sprites, undefined);
+      assert.match(r.message, /新しいバージョン/);
+    }
+    const empty = await runPlugin(pluginFile('sprite-animation'), makeCtx({ params: { anim: 'blur' } }), action);
+    assert.equal(empty.sprites, undefined);
+    assert.match(empty.message, /対象の行がありません/);
+  }
+});
+
+test('背景・マスクのアニメーション: 3 つの言語で、同じ結果（文字だけが違う）', async () => {
+  const runs = await Promise.all(
+    ['ja', 'en', 'ko'].map(lang => runPlugin(pluginFile('sprite-animation'), makeCtx({ sprites: SPRITES, lang, params: { anim: 'spinZ', len: 8, match: 'fade' } }), 'add')),
+  );
+  for (const r of runs) assert.deepEqual(r.sprites, runs[0].sprites);
+  assert.match(runs[1].report.summary[0], /^Lines given the animation: 3$/);
+  assert.match(runs[2].report.summary[0], /^애니메이션을 넣은 행: 3$/);
+});
+
+test('背景・マスクのアニメーション: アニメーションの欄は、エディタが選択肢を出す形（animation）で、既定を持たない', () => {
+  const { plugins } = loadPlugin(pluginFile('sprite-animation'));
+  const add = plugins[0].actions.find(a => a.id === 'add');
+  const anim = add.params.find(p => p.id === 'anim');
+  assert.equal(anim.type, 'animation');
+  assert.equal('default' in anim, false);
+});

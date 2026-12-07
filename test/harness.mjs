@@ -24,6 +24,35 @@ export const loadPlugin = (file, lang = 'ja') => {
   return { plugins, logs };
 };
 
+/** エディタが「本体にあるもの」として出すアニメーション名（エディタの core/sprites.ts の ENGINE_ANIMATIONS と同じ） */
+export const ENGINE_ANIMATIONS = [
+  'fadeIn0',
+  'fadeOut0',
+  'leftToRight',
+  'leftToRightFade',
+  'upToDown',
+  'upToDownFade',
+  'slowlyAppearing',
+  'fromBig',
+  'smallToNormalY',
+  'brightToDark',
+  'blur',
+  'spinX',
+  'spinY',
+  'spinZ',
+];
+
+/** 背景・マスクのパスの種類（エディタの spritePathKindOf と同じ決まり） */
+const pathKindOf = path => {
+  const p = path.trim();
+  if (p === '') return 'clear';
+  if (p.startsWith('[c]')) return 'color';
+  if (p.startsWith('[t]')) return 'transform';
+  if (p === '[loop]') return 'loop';
+  if (p === '[jump]') return 'jump';
+  return /\.(png|gif|bmp|jpg|jpeg|svg)$/i.test(p.split('?')[0] ?? '') ? 'image' : 'text';
+};
+
 /** 何も特別でない n レーンのキーモード（キーの名前は 1・2・3…） */
 export const plainMode = n => ({
   id: String(n),
@@ -57,8 +86,20 @@ export const KEY_MODES = {
  * run(ctx) に渡すものを作る。全部 4/4・BPM 120・60fps（1 小節 = 120 フレーム）。
  * notes は { lane, at: [小節, n, d], end?: [小節, n, d], selected?, id? } の配列。
  * words（歌詞の行）は { at: [小節, n, d], text, depth?, locale?, fadeIn?, fadeOut?, atStart?, id? } の配列。cursor は [小節, n, d]
+ * sprites（背景・マスクの行）は { kind: 'back' | 'mask', at: [小節, n, d], path, depth?, locale?, animationName?, animationDuration?, selected?, id? } の配列。
+ * animations は、エディタが出すアニメーション名の選択肢（作品の CSS・本体・作品の中で使っている名前）
  */
-export const makeCtx = ({ keyMode = KEY_MODES[7], notes = [], words = [], cursor = [0], params = {}, lang = 'ja', grid = 16 } = {}) => {
+export const makeCtx = ({
+  keyMode = KEY_MODES[7],
+  notes = [],
+  words = [],
+  sprites = [],
+  animations = ENGINE_ANIMATIONS,
+  cursor = [0],
+  params = {},
+  lang = 'ja',
+  grid = 16,
+} = {}) => {
   const pos = ([measure, n = 0, d = 1]) => ({ measure, n, d, beat: (measure + n / d) * 4, frame: Math.round((measure + n / d) * 120) });
   // 歌詞の行。種類は文字から決まる（エディタと同じ）。次の歌詞は、同じ段・同じ言語の、あとに出る歌詞（コマンドの行は数えない）
   const kindOf = text =>
@@ -72,6 +113,34 @@ export const makeCtx = ({ keyMode = KEY_MODES[7], notes = [], words = [], cursor
     const later = wordList.filter(o => o.id !== w.id && o.kind === 'text' && o.depth === w.depth && o.locale === w.locale && start(o) > start(w));
     w.nextFrame = w.kind === 'text' && later.length > 0 ? Math.min(...later.map(start)) : null;
   }
+  // 背景・マスクの行。パスの種類と「付けられるか」は、エディタと同じ決まりで決める
+  const spriteList = sprites
+    .map((x, i) => {
+      const pathKind = pathKindOf(x.path ?? '');
+      const depth = x.depth ?? 0;
+      return {
+        id: x.id ?? i + 1,
+        ...pos(x.at),
+        kind: x.kind ?? 'back',
+        depth,
+        locale: x.locale ?? '',
+        pathKind,
+        animatable: depth !== 'ALL' && ['image', 'text', 'color'].includes(pathKind),
+        path: x.path ?? '',
+        className: '',
+        left: '',
+        top: '',
+        width: '',
+        height: '',
+        opacity: '',
+        animationName: x.animationName ?? '',
+        animationDuration: x.animationDuration ?? '',
+        animationFillMode: '',
+        atStart: false,
+        selected: !!x.selected,
+      };
+    })
+    .sort((a, b) => a.frame - b.frame);
   const list = notes
     .map((x, i) => {
       const head = pos(x.at);
@@ -86,7 +155,8 @@ export const makeCtx = ({ keyMode = KEY_MODES[7], notes = [], words = [], cursor
     apiVersion: 2,
     lang,
     keyMode,
-    chart: { index: 0, label: 'Normal', notes: list, words: wordList, dos: '' },
+    chart: { index: 0, label: 'Normal', notes: list, words: wordList, sprites: spriteList, dos: '' },
+    animations: [...animations],
     selection:
       picked.length > 0
         ? { noteIds: picked.map(n => n.id), lanes: [...new Set(picked.map(n => n.lane))].sort((a, b) => a - b), from: bare(picked[0]), to: bare(last.end ?? last) }
@@ -108,7 +178,9 @@ export const withDefaults = (action, ctx) => {
   const params = { ...ctx.params };
   for (const spec of action.params ?? []) {
     if (spec.id in params) continue;
-    if (spec.type !== 'lanes') params[spec.id] = spec.default;
+    // アニメーションの欄は、エディタでは「選んでいない」（''）から始まる
+    if (spec.type === 'animation') params[spec.id] = '';
+    else if (spec.type !== 'lanes') params[spec.id] = spec.default;
     else if (spec.default === 'all') params[spec.id] = all;
     else if (Array.isArray(spec.default)) params[spec.id] = spec.default.filter(l => l < ctx.keyMode.num);
     else params[spec.id] = ctx.selection && ctx.selection.lanes.length > 0 ? ctx.selection.lanes : all;
