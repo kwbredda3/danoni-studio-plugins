@@ -39,6 +39,22 @@
       }
     },
     {
+      "id": "keych-fade",
+      "file": "plugins/keych-fade.js",
+      "version": "1.0.0",
+      "sha256": "32413d4c0ad6ff6dc120542ab467587860e979566b25390652b6e123645bbe1f",
+      "name": {
+        "ja": "キー変化のフェード",
+        "en": "Key change fades",
+        "ko": "키 변화 페이드"
+      },
+      "description": {
+        "ja": "キー変化の切り替えに、フェードをまとめて付けます",
+        "en": "Adds fades to many key change switches at once",
+        "ko": "키 변화의 전환에 페이드를 한꺼번에 넣습니다"
+      }
+    },
+    {
       "id": "lyrics-fade",
       "file": "plugins/lyrics-fade.js",
       "version": "1.0.0",

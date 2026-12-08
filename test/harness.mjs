@@ -88,12 +88,14 @@ export const KEY_MODES = {
  * words（歌詞の行）は { at: [小節, n, d], text, depth?, locale?, fadeIn?, fadeOut?, atStart?, id? } の配列。cursor は [小節, n, d]
  * sprites（背景・マスクの行）は { kind: 'back' | 'mask', at: [小節, n, d], path, depth?, locale?, animationName?, animationDuration?, selected?, id? } の配列。
  * animations は、エディタが出すアニメーション名の選択肢（作品の CSS・本体・作品の中で使っている名前）
+ * keychs（キー変化の行）は { at: [小節, n, d], text, fadeIn?, fadeOut?, atStart?, selected?, id? } の配列
  */
 export const makeCtx = ({
   keyMode = KEY_MODES[7],
   notes = [],
   words = [],
   sprites = [],
+  keychs = [],
   animations = ENGINE_ANIMATIONS,
   cursor = [0],
   params = {},
@@ -141,6 +143,50 @@ export const makeCtx = ({
       };
     })
     .sort((a, b) => a.frame - b.frame);
+  // キー変化の行。書き出す順（フレーム・番号の順。開始と同時は 0）。付けられるか・作らない理由・前後のフレームは、エディタと同じ決まりで決める
+  // 本体の trimStr（タブは全部・前後の半角スペース）
+  const trimStr = s => s.split('\t').join('').replace(/^ +| +$/g, '');
+  const alphaOk = text =>
+    text.split('/').every(part => {
+      const a = trimStr(part.split(':')[1] ?? '');
+      return a === '' || /^(\d+(\.\d+)?|\.\d+)$/.test(a);
+    });
+  const keychRows = keychs
+    .map((x, i) => ({ id: x.id ?? i + 1, ...pos(x.at), x }))
+    .map(r => ({ ...r, out: r.x.atStart ? 0 : r.frame }))
+    .sort((a, b) => a.out - b.out || a.id - b.id);
+  // 同じフレームの行は、最後の行だけが切り替え。「1 つ前」は前のフレームの最後の行
+  const prevOf = k => {
+    let j = k - 1;
+    while (j >= 0 && keychRows[j].out === keychRows[k].out) j--;
+    return j;
+  };
+  const keychList = keychRows.map((r, k) => {
+    const ok = alphaOk(r.x.text);
+    const p = prevOf(k);
+    const prevOk = p < 0 || alphaOk(keychRows[p].x.text);
+    const shadowed = k + 1 < keychRows.length && keychRows[k + 1].out === r.out;
+    const blocked = r.x.atStart ? 'atStart' : r.out < 1 ? 'frame' : shadowed ? 'sameFrame' : !ok ? 'alpha' : !prevOk ? 'prevAlpha' : null;
+    const later = keychRows.find((x, j) => j > k && x.out > r.out);
+    return {
+      id: r.id,
+      measure: r.measure,
+      n: r.n,
+      d: r.d,
+      beat: r.beat,
+      frame: r.frame,
+      text: r.x.text,
+      targets: r.x.text.split('/').map(s => s.split(':')[0].trim()).filter(s => s !== ''),
+      fadeIn: r.x.fadeIn ?? 0,
+      fadeOut: r.x.fadeOut ?? 0,
+      fadable: !r.x.atStart && ok,
+      blocked,
+      prevFrame: p < 0 ? 0 : keychRows[p].out,
+      nextFrame: later ? later.out : null,
+      atStart: !!r.x.atStart,
+      selected: !!r.x.selected,
+    };
+  });
   const list = notes
     .map((x, i) => {
       const head = pos(x.at);
@@ -155,7 +201,7 @@ export const makeCtx = ({
     apiVersion: 2,
     lang,
     keyMode,
-    chart: { index: 0, label: 'Normal', notes: list, words: wordList, sprites: spriteList, dos: '' },
+    chart: { index: 0, label: 'Normal', notes: list, words: wordList, sprites: spriteList, keychs: keychList, dos: '' },
     animations: [...animations],
     selection:
       picked.length > 0

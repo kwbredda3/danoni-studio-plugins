@@ -508,3 +508,126 @@ test('背景・マスクのアニメーション: アニメーションの欄は
   assert.equal(anim.type, 'animation');
   assert.equal('default' in anim, false);
 });
+
+// ---- キー変化のフェード ----
+
+/** 返ってきた keychs を、id → [fadeIn, fadeOut] にする */
+const keychFadesOf = r => Object.fromEntries((r.keychs ?? []).map(k => [k.id, [k.fadeIn, k.fadeOut]]));
+
+test('キー変化のフェード: 切り替えの行に、入力欄の長さを入れる（開始と同時の行は黙って飛ばす）。返すのは、番号と数だけ', async () => {
+  const keychs = [
+    { at: [0], text: '5', atStart: true }, // id 1（最初の状態）
+    { at: [2], text: '11L' }, // id 2
+    { at: [4], text: '5/11L:0.5' }, // id 3
+  ];
+  const r = await runPlugin(pluginFile('keych-fade'), makeCtx({ keychs, params: { fadeIn: 12, fadeOut: 8 } }), 'add');
+  assert.deepEqual(keychFadesOf(r), { 2: [12, 8], 3: [12, 8] });
+  for (const k of r.keychs) assert.deepEqual(Object.keys(k).sort(), ['fadeIn', 'fadeOut', 'id']);
+  assert.deepEqual(r.report.summary, ['フェードを入れたキー変化: 2']);
+  assert.deepEqual(r.report.items, []);
+  assert.equal(r.notes, undefined);
+  // 既定は 10・10
+  const d = await runPlugin(pluginFile('keych-fade'), makeCtx({ keychs }), 'add');
+  assert.deepEqual(keychFadesOf(d), { 2: [10, 10], 3: [10, 10] });
+});
+
+test('キー変化のフェード: 透明度が数でない行と、その次の行は、飛ばして位置つきで知らせる（書き出すときに作られないので）', async () => {
+  const keychs = [
+    { at: [0], text: 'a', atStart: true },
+    { at: [1], text: 'b:abc' }, // id 2
+    { at: [2], text: 'c' }, // id 3（1 つ前が読めない）
+    { at: [3], text: 'd' }, // id 4
+  ];
+  const r = await runPlugin(pluginFile('keych-fade'), makeCtx({ keychs, params: { fadeIn: 5, fadeOut: 5 } }), 'add');
+  assert.deepEqual(keychFadesOf(r), { 4: [5, 5] });
+  assert.deepEqual(r.report.items.map(i => [i.measure, i.text]), [
+    [1, '透明度が数でないので付けられません（0.3 のように書きます）'],
+    [2, '1 つ前のキー変化の透明度が数でないので付けられません'],
+  ]);
+  assert.ok(r.report.summary.includes('フェードを付けられないので、飛ばしたキー変化: 2'));
+});
+
+test('キー変化のフェード: 前後のキー変化との間が短いと、書き出すときに縮まることを知らせる（エディタと同じ決まりで、縮んだ長さも）', async () => {
+  // 1 小節 = 120 フレーム。2 つ目は 1/8 小節（15 フレーム）あと
+  const keychs = [{ at: [0], text: 'a', atStart: true }, { at: [2], text: 'b' }, { at: [2, 1, 8], text: 'a' }, { at: [4], text: 'b' }];
+  const r = await runPlugin(pluginFile('keych-fade'), makeCtx({ keychs, params: { fadeIn: 10, fadeOut: 20 } }), 'add');
+  assert.deepEqual(keychFadesOf(r), { 2: [10, 20], 3: [10, 20], 4: [10, 20] });
+  // 2 のフェードアウト 20 と 3 のフェードイン 10 が、15 フレームに入らない → 10・5
+  assert.deepEqual(r.report.items.map(i => [i.measure, i.n, i.d, i.text]), [
+    [2, 0, 1, '書き出すときに縮まります（フェードイン 10・フェードアウト 10）'],
+    [2, 1, 8, '書き出すときに縮まります（フェードイン 5・フェードアウト 20）'],
+  ]);
+  assert.ok(r.report.summary.includes('前後のキー変化との間が短くて、書き出すときに縮まるキー変化: 2（割合のまま縮めます）'));
+});
+
+test('キー変化のフェード: 対象（右側のレーンで選んでいる・ノートの範囲・カーソルから後ろ）と「もう付いているものは変えない」', async () => {
+  const keychs = [
+    { at: [0], text: 'a', atStart: true },
+    { at: [1], text: 'b', selected: true }, // id 2
+    { at: [3], text: 'a', fadeIn: 4 }, // id 3
+    { at: [5], text: 'b' }, // id 4
+  ];
+  const run = params => runPlugin(pluginFile('keych-fade'), makeCtx({ keychs, params: { fadeIn: 6, fadeOut: 0, ...params }, notes: [{ lane: 0, at: [3], selected: true }, { lane: 1, at: [5], selected: true }], cursor: [2] }), 'add');
+  assert.deepEqual(keychFadesOf(await run({ scope: 'picked' })), { 2: [6, 0] });
+  assert.deepEqual(keychFadesOf(await run({ scope: 'selection' })), { 3: [6, 0], 4: [6, 0] });
+  assert.deepEqual(keychFadesOf(await run({ scope: 'after' })), { 3: [6, 0], 4: [6, 0] });
+  const keep = await run({ keep: true });
+  assert.deepEqual(keychFadesOf(keep), { 2: [6, 0], 4: [6, 0] });
+  assert.ok(keep.report.summary.includes('もうフェードが付いていて、変えなかったキー変化: 1'));
+  // 0 の欄は、いまのまま（3 のフェードイン 4 は、フェードアウトだけ入れても残る）
+  const outOnly = await run({ fadeIn: 0, fadeOut: 7 });
+  assert.deepEqual(keychFadesOf(outOnly)[3], [4, 7]);
+  // 選んでいないのに「選んでいる」
+  const none = await runPlugin(pluginFile('keych-fade'), makeCtx({ keychs: keychs.map(k => ({ ...k, selected: false })), params: { scope: 'picked' } }), 'add');
+  assert.equal(none.message, 'キー変化を選んでいません（右側の「キー変化」のレーンで、行を選んでから押します）');
+  assert.equal(none.keychs, undefined);
+  const noSel = await runPlugin(pluginFile('keych-fade'), makeCtx({ keychs, params: { scope: 'selection' } }), 'add');
+  assert.match(noSel.message, /^ノートを選んでいません/);
+});
+
+test('キー変化のフェード: 同じフレームの行は、最後の行だけに付ける（ほかは飛ばして知らせる）。縮め方も、前のフレームの最後の行との間で数える', async () => {
+  const keychs = [
+    { at: [0], text: 'a', atStart: true },
+    { at: [2], text: 'b' }, // id 2（同じフレームに 3 がある → 画面に出ない）
+    { at: [2], text: 'c' }, // id 3
+    { at: [2, 1, 8], text: 'a' }, // id 4（15 フレームあと）
+  ];
+  const ctx = makeCtx({ keychs, params: { fadeIn: 10, fadeOut: 20 } });
+  assert.deepEqual(ctx.chart.keychs.map(k => [k.id, k.blocked, k.prevFrame, k.nextFrame]), [
+    [1, 'atStart', 0, 240],
+    [2, 'sameFrame', 0, 255],
+    [3, null, 0, 255],
+    [4, null, 240, null],
+  ]);
+  const r = await runPlugin(pluginFile('keych-fade'), ctx, 'add');
+  assert.deepEqual(keychFadesOf(r), { 3: [10, 20], 4: [10, 20] });
+  // 3 のフェードアウト 20 と 4 のフェードイン 10 が、15 フレームに入らない → 10・5（3 のフェードインは縮まない）
+  assert.deepEqual(r.report.items.map(i => [i.measure, i.n, i.d, i.text]), [
+    [2, 0, 1, '同じフレームに後のキー変化があるので付けられません（本体では、同じフレームの最後の行だけが残ります）'],
+    [2, 0, 1, '書き出すときに縮まります（フェードイン 10・フェードアウト 10）'],
+    [2, 1, 8, '書き出すときに縮まります（フェードイン 5・フェードアウト 20）'],
+  ]);
+});
+
+test('キー変化のフェード: 外す。キー変化が無い・前のバージョンのエディタ（キー変化を渡さない）は知らせる', async () => {
+  const keychs = [{ at: [0], text: 'a', atStart: true }, { at: [1], text: 'b', fadeIn: 3 }, { at: [2], text: 'a' }];
+  const r = await runPlugin(pluginFile('keych-fade'), makeCtx({ keychs }), 'remove');
+  assert.deepEqual(keychFadesOf(r), { 2: [0, 0] });
+  assert.deepEqual(r.report.summary, ['フェードを外したキー変化: 1']);
+  const empty = await runPlugin(pluginFile('keych-fade'), makeCtx({}), 'add');
+  assert.equal(empty.message, '対象のキー変化がありません');
+  const ctx = makeCtx({ keychs });
+  delete ctx.chart.keychs;
+  const old = await runPlugin(pluginFile('keych-fade'), ctx, 'add');
+  assert.equal(old.message, 'このエディタでは使えません。エディタを読み込み直して、新しいバージョンにしてください');
+});
+
+test('キー変化のフェード: 英語・韓国語でも、同じ数を返す', async () => {
+  const keychs = [{ at: [0], text: 'a', atStart: true }, { at: [1], text: 'b:x' }, { at: [2], text: 'a' }, { at: [3], text: 'b' }];
+  for (const lang of ['en', 'ko']) {
+    const r = await runPlugin(pluginFile('keych-fade'), makeCtx({ keychs, lang, params: { fadeIn: 5, fadeOut: 5 } }), 'add');
+    assert.deepEqual(keychFadesOf(r), { 4: [5, 5] }, lang);
+    assert.equal(r.report.items.length, 2, lang);
+    assert.ok(r.report.items.every(i => !/[ぁ-んァ-ン]/.test(i.text)), lang);
+  }
+});
