@@ -23,6 +23,22 @@
       ]
     },
     {
+      "id": "freeze-length",
+      "file": "plugins/freeze-length.js",
+      "version": "1.0.0",
+      "sha256": "ba866bd42a6b2a82f7336d8227f8b42fdee0d196fe3434768796259f2af709d6",
+      "name": {
+        "ja": "フリーズの長さをそろえる",
+        "en": "Even out freeze lengths",
+        "ko": "프리즈 길이 맞추기"
+      },
+      "description": {
+        "ja": "同じ BPM・同じ音価のフリーズで、書き出すフレームの長さが 1 フレームずれているものをそろえます。伸ばしてそろえ、次のノートに重なるときは縮めてそろえます",
+        "en": "Evens out the exported lengths of freezes that have the same BPM and the same note value but differ by 1 frame. Freezes are lengthened to match; if that would overlap the next note, they are shortened instead",
+        "ko": "BPM과 음가가 같은 프리즈 중에서, 내보낼 때 프레임 길이가 1프레임 어긋나는 것을 맞춥니다. 늘려서 맞추고, 다음 노트와 겹칠 때는 줄여서 맞춥니다"
+      }
+    },
+    {
       "id": "grid-check",
       "file": "plugins/grid-check.js",
       "version": "1.0.0",

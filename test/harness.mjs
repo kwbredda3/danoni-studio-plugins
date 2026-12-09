@@ -83,7 +83,33 @@ export const KEY_MODES = {
 };
 
 /**
- * run(ctx) に渡すものを作る。全部 4/4・BPM 120・60fps（1 小節 = 120 フレーム）。
+ * 位置 [小節, n, d]（4/4）→ 拍とフレーム。エディタと同じ丸め（floor(秒 × fps + ずらし + 0.5 + 1e-6)）。
+ * bpms は [{ at: [小節, n, d], bpm }]（曲の頭のものが要る）。offset は、書き出しのずらし（blankFrame など。小数でもよい）
+ */
+export const makeTiming = ({ bpms = [{ at: [0], bpm: 120 }], fps = 60, offset = 0 } = {}) => {
+  const beatOf = ([measure, n = 0, d = 1]) => (measure + n / d) * 4;
+  const marks = [];
+  let sec = 0;
+  const sorted = bpms.map(b => ({ beat: beatOf(b.at), bpm: b.bpm, at: b.at })).sort((a, b) => a.beat - b.beat);
+  sorted.forEach((m, i) => {
+    if (i > 0) sec += ((m.beat - sorted[i - 1].beat) * 60) / sorted[i - 1].bpm;
+    marks.push({ ...m, sec });
+  });
+  const frameOfBeat = beat => {
+    let m = marks[0];
+    for (const k of marks) {
+      if (k.beat <= beat + 4e-12) m = k;
+      else break;
+    }
+    return Math.floor((m.sec + ((beat - m.beat) * 60) / m.bpm) * fps + offset + 0.5 + 1e-6);
+  };
+  const pos = ([measure, n = 0, d = 1]) => ({ measure, n, d, beat: beatOf([measure, n, d]), frame: frameOfBeat(beatOf([measure, n, d])) });
+  return { fps, marks, pos, frameOfBeat };
+};
+
+/**
+ * run(ctx) に渡すものを作る。全部 4/4。何も書かなければ BPM 120・60fps（1 小節 = 120 フレーム）。
+ * bpms・fps・offset を書くと、そのテンポとずらしでフレームを数える（makeTiming）。
  * notes は { lane, at: [小節, n, d], end?: [小節, n, d], selected?, id? } の配列。
  * words（歌詞の行）は { at: [小節, n, d], text, depth?, locale?, fadeIn?, fadeOut?, atStart?, id? } の配列。cursor は [小節, n, d]
  * sprites（背景・マスクの行）は { kind: 'back' | 'mask', at: [小節, n, d], path, depth?, locale?, animationName?, animationDuration?, selected?, id? } の配列。
@@ -101,8 +127,12 @@ export const makeCtx = ({
   params = {},
   lang = 'ja',
   grid = 16,
+  bpms = [{ at: [0], bpm: 120 }],
+  fps = 60,
+  offset = 0,
 } = {}) => {
-  const pos = ([measure, n = 0, d = 1]) => ({ measure, n, d, beat: (measure + n / d) * 4, frame: Math.round((measure + n / d) * 120) });
+  const timing = makeTiming({ bpms, fps, offset });
+  const pos = timing.pos;
   // 歌詞の行。種類は文字から決まる（エディタと同じ）。次の歌詞は、同じ段・同じ言語の、あとに出る歌詞（コマンドの行は数えない）
   const kindOf = text =>
     text === '[fadein]' ? 'fadein' : text === '[fadeout]' ? 'fadeout' : ['[left]', '[center]', '[right]'].includes(text) ? 'align' : /^\[fontSize=\d+\]$/.test(text) ? 'fontSize' : 'text';
@@ -209,7 +239,7 @@ export const makeCtx = ({
         : null,
     cursor: pos(cursor),
     grid,
-    timeline: { fps: 60, sigs: [{ measure: 0, beats: 4, unit: 4 }], bpms: [{ ...pos([0]), bpm: 120 }] },
+    timeline: { fps, sigs: [{ measure: 0, beats: 4, unit: 4 }], bpms: timing.marks.map(m => ({ ...pos(m.at), bpm: m.bpm })) },
     headers: {},
     blankFrame: 200,
     startNumber: 0,

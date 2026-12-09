@@ -631,3 +631,434 @@ test('キー変化のフェード: 英語・韓国語でも、同じ数を返す
     assert.ok(r.report.items.every(i => !/[ぁ-んァ-ン]/.test(i.text)), lang);
   }
 });
+
+// ---- フリーズの長さをそろえる ----
+
+const FL = pluginFile('freeze-length');
+const gcdOf = (a, b) => (b ? gcdOf(b, a % b) : a);
+/** 返ってきた終点を、エディタと同じように読み直す（4/4: 1 小節 = 全音符 1 つ。先の小節へ繰り上げて、約分する） */
+const normalizedEnd = e => {
+  const carry = Math.floor(e.n / e.d);
+  const n = e.n - carry * e.d;
+  const g = gcdOf(n, e.d) || 1;
+  return [e.measure + carry, n / g, e.d / g];
+};
+/** 結果を当てはめたあとのノート（makeCtx に渡す形） */
+const notesAfter = (specs, r) =>
+  specs.map((s, i) => {
+    const id = s.id ?? i + 1;
+    const e = (r.notes ?? []).find(n => n.id === id);
+    return e ? { ...s, id, end: normalizedEnd(e.end) } : { ...s, id };
+  });
+/** フリーズの id → 書き出すフレームの長さ */
+const lengthsOf = ctx => Object.fromEntries(ctx.chart.notes.filter(n => n.type === 'freeze').map(n => [n.id, n.end.frame - n.frame]));
+/** 16 分のフリーズ（BPM 120・60fps では 7.5 フレーム。始点が 16 分の偶数番なら 8・奇数番なら 7 になる） */
+const f16 = (lane, measure, k, extra = {}) => ({ lane, at: [measure, k, 16], end: [measure, k + 1, 16], ...extra });
+
+test('フリーズの長さをそろえる: 7 と 8 が混ざる 16 分のフリーズを、伸ばして 8 にそろえる。始点・レーンは変えない', async () => {
+  const specs = [f16(0, 0, 0), f16(1, 0, 1), f16(2, 0, 4), f16(3, 0, 7), { lane: 4, at: [1] }];
+  const ctx = makeCtx({ notes: specs });
+  assert.deepEqual(lengthsOf(ctx), { 1: 8, 2: 7, 3: 8, 4: 7 });
+  const r = await runPlugin(FL, ctx);
+  // 直すのは、短いほうだけ
+  assert.deepEqual(r.notes.map(n => n.id).sort(), [2, 4]);
+  for (const n of r.notes) {
+    const before = ctx.chart.notes.find(x => x.id === n.id);
+    assert.deepEqual([n.lane, n.type, n.measure, n.n, n.d], [before.lane, 'freeze', before.measure, before.n, before.d]);
+    // 終点は、始点の小節からの距離で返す（エディタが、先の小節へ繰り上げる）。数は整数で、エディタの上限の中
+    assert.ok(Number.isInteger(n.end.n) && Number.isInteger(n.end.d) && n.end.n > 0 && n.end.d <= 1e9 && n.end.n / n.end.d <= 1000);
+  }
+  const after = makeCtx({ notes: notesAfter(specs, r) });
+  assert.deepEqual(lengthsOf(after), { 1: 8, 2: 8, 3: 8, 4: 8 });
+  assert.equal(r.message, '2 個のフリーズの長さをそろえました');
+  assert.deepEqual(r.report.summary, ['見たフリーズ: 4 個', 'そろえたフリーズ: 2 個（伸ばした 2・縮めた 0）']);
+  assert.deepEqual(r.report.table.rows, [['120', '1/16', '8', 2]]);
+  assert.deepEqual(r.report.items, []);
+  // もう一度動かしても、何も変えない
+  const again = await runPlugin(FL, after);
+  assert.equal(again.notes, undefined);
+  assert.equal(again.message, 'そろえるフリーズはありません');
+  assert.deepEqual(again.report.summary, ['見たフリーズ: 4 個', 'そろえたフリーズ: 0 個（伸ばした 0・縮めた 0）']);
+});
+
+test('フリーズの長さをそろえる: 伸ばすと次のノートに重なるフリーズがあれば、その音価は縮めて 7 にそろえる', async () => {
+  // 2 のフリーズ（7 フレーム: 8 → 15）のすぐ後ろ、16 フレーム目に同じレーンのノート
+  const specs = [f16(0, 0, 0), f16(1, 0, 1), { lane: 1, at: [0, 13, 96] }, f16(2, 0, 4)];
+  const ctx = makeCtx({ notes: specs });
+  assert.equal(ctx.chart.notes.find(n => n.id === 3).frame, 16);
+  const r = await runPlugin(FL, ctx);
+  assert.deepEqual(r.notes.map(n => n.id).sort(), [1, 4]);
+  const after = makeCtx({ notes: notesAfter(specs, r) });
+  assert.deepEqual(lengthsOf(after), { 1: 7, 2: 7, 4: 7 });
+  assert.deepEqual(r.report.summary, ['見たフリーズ: 3 個', 'そろえたフリーズ: 2 個（伸ばした 0・縮めた 2）']);
+  assert.equal(overlaps(after, {}), false);
+});
+
+test('フリーズの長さをそろえる: そろえ方「伸ばす」は、重なるフリーズだけ残して知らせる。「縮める」は、いつも短いほうへ', async () => {
+  const specs = [f16(0, 0, 0), f16(1, 0, 1), { lane: 1, at: [0, 13, 96] }, f16(2, 0, 3)];
+  const long = await runPlugin(FL, makeCtx({ notes: specs, params: { mode: 'long' } }));
+  assert.deepEqual(long.notes.map(n => n.id), [4]);
+  assert.deepEqual(long.report.items, [{ noteId: 2, text: '伸ばすと次のノートに重なるので、そのままにしました' }]);
+  assert.deepEqual(lengthsOf(makeCtx({ notes: notesAfter(specs, long) })), { 1: 8, 2: 7, 4: 8 });
+  const free = [f16(0, 0, 0), f16(1, 0, 1), f16(2, 0, 3)];
+  const short = await runPlugin(FL, makeCtx({ notes: free, params: { mode: 'short' } }));
+  assert.deepEqual(short.notes.map(n => n.id), [1]);
+  assert.deepEqual(lengthsOf(makeCtx({ notes: notesAfter(free, short) })), { 1: 7, 2: 7, 3: 7 });
+  // 縮めたフリーズ（終点は、元の位置より手前）も、動かし直しで読み取る
+  const again = await runPlugin(FL, makeCtx({ notes: notesAfter(free, short), params: { mode: 'short' } }));
+  assert.equal(again.notes, undefined);
+  assert.deepEqual(again.report.summary, ['見たフリーズ: 3 個', 'そろえたフリーズ: 0 個（伸ばした 0・縮めた 0）']);
+});
+
+test('フリーズの長さをそろえる: 縮めると長さが 0 になる音価は、そろえずに知らせる', async () => {
+  // BPM 240・60fps の 64 分は 0.94 フレーム。長さは 1 か 0 になる
+  const f64 = (lane, k) => ({ lane, at: [0, k, 64], end: [0, k + 1, 64] });
+  const specs = [f64(0, 0), f64(1, 1), f64(2, 8)];
+  const opts = { bpms: [{ at: [0], bpm: 240 }] };
+  const ctx = makeCtx({ notes: specs, ...opts, params: { mode: 'short' } });
+  assert.deepEqual(lengthsOf(ctx), { 1: 1, 2: 1, 3: 0 });
+  const r = await runPlugin(FL, ctx);
+  assert.equal(r.notes, undefined);
+  assert.deepEqual(r.report.items, [
+    { noteId: 1, text: '縮めると長さが 0 フレームになるので、そろえていません' },
+    { noteId: 2, text: '縮めると長さが 0 フレームになるので、そろえていません' },
+  ]);
+  assert.equal(r.message, 'そろえたフリーズはありません（一覧を見てください）');
+  // 伸ばせるなら、伸ばして 1 にそろえる
+  const auto = await runPlugin(FL, makeCtx({ notes: specs, ...opts }));
+  assert.deepEqual(auto.notes.map(n => n.id), [3]);
+  assert.deepEqual(lengthsOf(makeCtx({ notes: notesAfter(specs, auto), ...opts })), { 1: 1, 2: 1, 3: 1 });
+});
+
+test('フリーズの長さをそろえる: 最大の音価より長いフリーズは見ない。選んでいれば、選んだフリーズだけ', async () => {
+  // BPM 130: 16 分は 6.92 フレーム・8 分は 13.85 フレーム
+  const opts = { bpms: [{ at: [0], bpm: 130 }] };
+  const f8 = (lane, measure, k) => ({ lane, at: [measure, k, 8], end: [measure, k + 1, 8] });
+  const specs = [f8(0, 0, 0), f8(1, 0, 1), f8(2, 0, 2), f8(3, 0, 3), f8(4, 1, 0), f8(5, 1, 1), f8(6, 1, 2)];
+  const ctx = makeCtx({ notes: specs, ...opts });
+  const lens = Object.values(lengthsOf(ctx));
+  assert.deepEqual([Math.min(...lens), Math.max(...lens)], [13, 14]);
+  const r = await runPlugin(FL, ctx);
+  assert.ok(r.notes.length > 0);
+  assert.ok(Object.values(lengthsOf(makeCtx({ notes: notesAfter(specs, r), ...opts }))).every(l => l === 14));
+  // 16 分までにすると、8 分のフリーズは見ない
+  const narrow = await runPlugin(FL, makeCtx({ notes: specs, ...opts, params: { max: 16 } }));
+  assert.equal(narrow.notes, undefined);
+  assert.deepEqual(narrow.report.summary[0], '見たフリーズ: 0 個');
+  // 16 分より 192 分 1 つだけ長いフリーズ（7.5 フレーム。7 と 8 が混ざる）も、見ない
+  const f13 = (lane, k) => ({ lane, at: [0, k, 192], end: [0, k + 13, 192] });
+  const over = [f13(0, 0), f13(1, 1), f13(2, 2), f13(3, 3), f13(4, 4), f13(5, 5)];
+  assert.equal(new Set(Object.values(lengthsOf(makeCtx({ notes: over, ...opts })))).size, 2);
+  assert.equal((await runPlugin(FL, makeCtx({ notes: over, ...opts, params: { max: 16 } }))).notes, undefined);
+  assert.ok((await runPlugin(FL, makeCtx({ notes: over, ...opts }))).notes.length > 0);
+  // 選んだフリーズだけ（選んだ中でそろえる）
+  const short = Object.entries(lengthsOf(ctx)).filter(e => e[1] === 13).map(e => Number(e[0]));
+  const long = Object.entries(lengthsOf(ctx)).filter(e => e[1] === 14).map(e => Number(e[0]));
+  const pick = [short[0], long[0]];
+  const some = await runPlugin(FL, makeCtx({ notes: specs.map((s, i) => ({ ...s, selected: pick.includes(i + 1) })), ...opts }));
+  assert.deepEqual(some.notes.map(n => n.id), [short[0]]);
+});
+
+test('フリーズの長さをそろえる: BPM ごとに分けてそろえる。途中で BPM が変わるフリーズ・192 分に無いフリーズは、見ずに知らせる', async () => {
+  const opts = { bpms: [{ at: [0], bpm: 120 }, { at: [2], bpm: 150 }], offset: 200.3 };
+  const specs = [
+    f16(0, 0, 0), f16(1, 0, 1), f16(2, 0, 2), f16(3, 0, 3), f16(4, 0, 5),
+    // BPM 150: 16 分は 6 フレームちょうど。24 分は 4 フレームちょうど。32 分は 3 フレームちょうど → 64 分 3 つ（4.5 フレーム）を使う
+    { lane: 0, at: [2, 0, 64], end: [2, 3, 64] }, { lane: 1, at: [2, 1, 64], end: [2, 4, 64] }, { lane: 2, at: [2, 2, 64], end: [2, 5, 64] }, { lane: 3, at: [2, 3, 64], end: [2, 6, 64] },
+    // 途中で BPM が変わる
+    { lane: 5, at: [1, 15, 16], end: [2, 1, 16] },
+    // 192 分に無い
+    { lane: 6, at: [3, 1, 7], end: [3, 2, 7] },
+    f16(0, 4, 0), f16(1, 4, 1),
+    // 192 分に無いが、最大の音価（4 分）より長い → 一覧にも出さない
+    { lane: 6, at: [5, 1, 7], end: [5, 5, 7] },
+  ];
+  const ctx = makeCtx({ notes: specs, ...opts });
+  const r = await runPlugin(FL, ctx);
+  const after = lengthsOf(makeCtx({ notes: notesAfter(specs, r), ...opts }));
+  assert.deepEqual([1, 2, 3, 4, 5].map(i => after[i]), [8, 8, 8, 8, 8]);
+  assert.deepEqual([6, 7, 8, 9].map(i => after[i]), [5, 5, 5, 5]);
+  // BPM 150 の 16 分（6 フレームちょうど）は、BPM 120 の 16 分（8 にそろえる）と別に見る
+  assert.deepEqual([12, 13].map(i => after[i]), [6, 6]);
+  assert.ok(!r.notes.some(n => n.id === 12 || n.id === 13));
+  assert.deepEqual(r.report.table.rows.map(row => row.slice(0, 3)), [['120', '1/16', '8'], ['150', '3/64', '5']]);
+  assert.deepEqual(r.report.items, [
+    { noteId: 10, text: 'フリーズの途中で BPM が変わるので、見ていません' },
+    { noteId: 11, text: '始点か終点が 192 分のグリッドに無いので、見ていません' },
+  ]);
+  assert.equal(r.report.summary.at(-1), '見なかったフリーズ: 2 個（下の一覧）');
+});
+
+test('フリーズの長さをそろえる: 伸ばしたあとで重なるノートを足して動かし直すと、前に伸ばしたフリーズも読み取って、グリッドの位置へ戻して縮める', async () => {
+  const specs = [f16(0, 0, 0), f16(1, 0, 1), f16(2, 0, 3), f16(3, 0, 4), f16(4, 0, 5)];
+  const first = await runPlugin(FL, makeCtx({ notes: specs }));
+  const extended = notesAfter(specs, first);
+  assert.deepEqual(lengthsOf(makeCtx({ notes: extended })), { 1: 8, 2: 8, 3: 8, 4: 8, 5: 8 });
+  // 伸ばしたフリーズの終点は、192 分のグリッドに無い
+  assert.ok(first.notes.every(n => 192 % normalizedEnd(n.end)[2] !== 0));
+  // 新しいフリーズ（7 フレーム）と、そのすぐ後ろのノートを足す → 伸ばせないので、全部を 7 に
+  const more = [...extended, { ...f16(5, 1, 1), id: 6 }, { lane: 5, at: [1, 13, 96], id: 7 }];
+  const second = await runPlugin(FL, makeCtx({ notes: more }));
+  const after = makeCtx({ notes: notesAfter(more, second) });
+  assert.deepEqual(lengthsOf(after), { 1: 7, 2: 7, 3: 7, 4: 7, 5: 7, 6: 7 });
+  // 前に伸ばした 2・3・5 は、元の 16 分の位置に戻る（もともと 7 フレームの位置）
+  for (const id of [2, 3, 5]) {
+    const n = after.chart.notes.find(x => x.id === id);
+    const orig = makeCtx({ notes: specs }).chart.notes.find(x => x.id === id);
+    assert.equal(n.end.beat, orig.end.beat, `id ${id}`);
+  }
+  // 3 回目は何も変えない
+  assert.equal((await runPlugin(FL, after)).notes, undefined);
+});
+
+test('フリーズの長さをそろえる: いろいろな BPM・fps・ずらしで、どの音価も 1 つの長さにそろう（始点は動かない・重なりを作らない）', async () => {
+  let seed = 12345;
+  const rnd = n => {
+    seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+    // 下の桁は周期が短いので、上の桁を使う
+    return (seed >>> 12) % n;
+  };
+  const cases = [
+    { bpms: [{ at: [0], bpm: 137.5 }], fps: 60, offset: 0.37 },
+    { bpms: [{ at: [0], bpm: 174 }], fps: 60, offset: 213.9 },
+    { bpms: [{ at: [0], bpm: 98.76 }], fps: 59.94, offset: 12.5 },
+    { bpms: [{ at: [0], bpm: 200 }, { at: [8], bpm: 87 }, { at: [16], bpm: 200 }], fps: 60, offset: 100 },
+    { bpms: [{ at: [0], bpm: 40 }], fps: 120, offset: 0.999 },
+  ];
+  for (const opts of cases) {
+    // レーンごとに、1 小節に 1 つ。長さは 16 分・24 分・12 分・32 分
+    const specs = [];
+    for (let lane = 0; lane < 7; lane++) {
+      for (let m = 0; m < 24; m++) {
+        const start = rnd(96); // 192 分で数えた位置（小節の前半）
+        const len = [12, 8, 16, 6][rnd(4)];
+        specs.push({ lane, at: [m, start, 192], end: [m, start + len, 192] });
+      }
+    }
+    const ctx = makeCtx({ notes: specs, ...opts });
+    const r = await runPlugin(FL, ctx);
+    const after = makeCtx({ notes: notesAfter(specs, r), ...opts });
+    // 音価と BPM ごとに、長さが 1 つ
+    const groups = new Map();
+    for (const n of after.chart.notes) {
+      const spec = specs[n.id - 1];
+      const bpm = opts.bpms.filter(b => b.at[0] <= spec.at[0]).at(-1).bpm;
+      const key = `${bpm}|${spec.end[1] - spec.at[1]}`;
+      groups.set(key, (groups.get(key) ?? new Set()).add(n.end.frame - n.frame));
+    }
+    // 4 つの音価が、どれも出ている
+    assert.equal(new Set([...groups.keys()].map(k => k.split('|')[1])).size, 4);
+    for (const [key, lens] of groups) {
+      assert.equal(lens.size, 1, `${JSON.stringify(opts)} ${key}: ${[...lens]}`);
+      // その長さは、丸める前の長さ（音価 ÷ BPM × fps）の、切り捨てか切り上げ
+      const [bpm, len] = key.split('|').map(Number);
+      const exact = (((len / 192) * 240) / bpm) * opts.fps;
+      assert.ok(Math.abs([...lens][0] - exact) < 1, `${JSON.stringify(opts)} ${key}: ${[...lens]} / ${exact}`);
+    }
+    // 始点は動かない
+    for (const n of after.chart.notes) assert.equal(n.frame, ctx.chart.notes.find(x => x.id === n.id).frame);
+    assert.equal(overlaps(after, {}), false);
+    assert.deepEqual(r.report.items, [], JSON.stringify(opts));
+    // 動かし直しても、変えない。前に動かしたフリーズも、全部見ている
+    const again = await runPlugin(FL, after);
+    assert.equal(again.notes, undefined, JSON.stringify(opts));
+    assert.equal(again.report.summary[0], r.report.summary[0], JSON.stringify(opts));
+    assert.deepEqual(again.report.items, [], JSON.stringify(opts));
+  }
+});
+
+test('フリーズの長さをそろえる: フレームの数え方がエディタと合わないときは、何もしない', async () => {
+  const ctx = makeCtx({ notes: [f16(0, 0, 0), f16(1, 0, 1), { lane: 2, at: [1] }] });
+  ctx.chart.notes.find(n => n.id === 3).frame += 3;
+  const r = await runPlugin(FL, ctx);
+  assert.equal(r.notes, undefined);
+  assert.equal(r.message, 'フレームの計算がエディタと合わないので、何もしていません');
+});
+
+test('フリーズの長さをそろえる: 英語・韓国語でも、同じ結果を返す', async () => {
+  const specs = [f16(0, 0, 0), f16(1, 0, 1), { lane: 1, at: [0, 13, 96] }, f16(2, 0, 3), { lane: 6, at: [3, 1, 7], end: [3, 2, 7] }];
+  for (const lang of ['en', 'ko']) {
+    const { plugins } = loadPlugin(FL, lang);
+    const texts = [plugins[0].name, plugins[0].description, ...plugins[0].actions.flatMap(a => [a.label, ...a.params.flatMap(p => [p.label, p.description, ...(p.options ?? []).map(o => o.label)])])];
+    assert.ok(texts.every(x => typeof x === 'string' && x !== '' && !/[ぁ-んァ-ン一-龠]/.test(x)), lang);
+    for (const mode of ['auto', 'long', 'short']) {
+      const r = await runPlugin(FL, makeCtx({ notes: specs, lang, params: { mode } }));
+      const ja = await runPlugin(FL, makeCtx({ notes: specs, params: { mode } }));
+      assert.deepEqual(r.notes, ja.notes, `${lang} ${mode}`);
+      assert.ok([r.message, r.report.title, ...r.report.summary, ...r.report.items.map(i => i.text), ...(r.report.table?.columns ?? [])].every(x => !/[ぁ-んァ-ン一-龠]/.test(x)), `${lang} ${mode}`);
+    }
+  }
+});
+
+test('フリーズの長さをそろえる: エディタの確かめ（ずらしを入れないフレーム）で断られる位置には置かない', async () => {
+  // BPM 240・60fps の 64 分は 0.94 フレーム。ずらしが小数（0.7）だと、書き出すフレームの長さが 1 でも、ずらしを入れないフレームでは 0 になる位置がある
+  const f64 = (lane, k) => ({ lane, at: [0, k, 64], end: [0, k + 1, 64] });
+  const specs = Array.from({ length: 32 }, (_, k) => f64(k % 7, k * 3));
+  const opts = { bpms: [{ at: [0], bpm: 240 }], offset: 0.7 };
+  const ctx = makeCtx({ notes: specs, ...opts });
+  assert.deepEqual([...new Set(Object.values(lengthsOf(ctx)))].sort(), [0, 1]);
+  const r = await runPlugin(FL, ctx);
+  assert.ok(r.notes.length > 0);
+  const after = notesAfter(specs, r);
+  assert.ok(Object.values(lengthsOf(makeCtx({ notes: after, ...opts }))).every(l => l === 1));
+  // ずらしを入れないフレームでも、書き換えたフリーズには長さがある
+  const raw = makeCtx({ notes: after, bpms: opts.bpms });
+  for (const e of r.notes) assert.ok(lengthsOf(raw)[e.id] >= 1, `id ${e.id}`);
+  assert.deepEqual(r.report.items, []);
+});
+
+test('フリーズの長さをそろえる: 前のノートと同じフレームから始まるフリーズ（取り込んだ譜面などの重なり）は、触らずに知らせる', async () => {
+  // 2 のフリーズ（フレーム 9 → 16・長さ 7）と同じフレーム 9 に、同じレーンのノート 3 が先にある
+  const specs = [f16(0, 0, 0), { lane: 1, at: [0, 14, 192], end: [0, 26, 192] }, { lane: 1, at: [0, 139, 1920] }, f16(2, 0, 4)];
+  const ctx = makeCtx({ notes: specs });
+  assert.deepEqual(lengthsOf(ctx), { 1: 8, 2: 7, 4: 8 });
+  assert.deepEqual([2, 3].map(id => ctx.chart.notes.find(n => n.id === id).frame), [9, 9]);
+  const r = await runPlugin(FL, ctx);
+  assert.equal(r.notes, undefined);
+  assert.deepEqual(r.report.items, [{ noteId: 2, text: '終点の位置を決められなかったので、そのままにしました' }]);
+  assert.deepEqual(r.report.summary, ['見たフリーズ: 3 個', 'そろえたフリーズ: 0 個（伸ばした 0・縮めた 0）', 'そろえられなかったフリーズ: 1 個（下の一覧）']);
+});
+
+test('フリーズの長さをそろえる: もう長さがそろっている音価は、短いほうにそろっていても変えない。次のノートが 2 フレーム後ろなら伸ばす', async () => {
+  // どちらも 7 フレーム
+  const same = [f16(0, 0, 1), f16(1, 0, 3)];
+  const ctx = makeCtx({ notes: same });
+  assert.deepEqual(lengthsOf(ctx), { 1: 7, 2: 7 });
+  const r = await runPlugin(FL, ctx);
+  assert.equal(r.notes, undefined);
+  assert.equal(r.message, 'そろえるフリーズはありません');
+  // 2 のフリーズ（8 → 15）の 2 フレーム後ろ（17）に、同じレーンのノート → 16 まで伸ばせる
+  const specs = [f16(0, 0, 0), f16(1, 0, 1), { lane: 1, at: [0, 27, 192] }];
+  const near = makeCtx({ notes: specs });
+  assert.equal(near.chart.notes.find(n => n.id === 3).frame, 17);
+  const ext = await runPlugin(FL, near);
+  assert.deepEqual(ext.notes.map(n => n.id), [2]);
+  assert.deepEqual(lengthsOf(makeCtx({ notes: notesAfter(specs, ext) })), { 1: 8, 2: 8 });
+});
+
+test('フリーズの長さをそろえる: ずらしが小数でも、ずらしを入れないフレーム（エディタの確かめ）で、長さが 0 にならず、次のノートに重ならない', async () => {
+  // BPM 240・60fps の 48 分は 1.25 フレーム（長さは 1 か 2）。「縮める」で 1 にそろえる
+  const opts = { bpms: [{ at: [0], bpm: 240 }], offset: 0.7 };
+  const specs = Array.from({ length: 24 }, (_, k) => ({ lane: k % 7, at: [0, k * 9 + (k % 5), 192], end: [0, k * 9 + (k % 5) + 4, 192] }));
+  specs.push({ lane: 0, at: [2, 2, 192], end: [2, 6, 192] });
+  const ctx = makeCtx({ notes: specs, ...opts, params: { mode: 'short' } });
+  assert.deepEqual([...new Set(Object.values(lengthsOf(ctx)))].sort(), [1, 2]);
+  const r = await runPlugin(FL, ctx);
+  const after = notesAfter(specs, r);
+  assert.ok(Object.values(lengthsOf(makeCtx({ notes: after, ...opts }))).every(l => l === 1));
+  const raw = lengthsOf(makeCtx({ notes: after, bpms: opts.bpms }));
+  for (const e of r.notes) assert.ok(raw[e.id] >= 1, `id ${e.id}`);
+  assert.deepEqual(r.report.items, []);
+
+  // BPM 120・ずらし 0.3: 2 のフリーズ（7 フレーム）を 8 に伸ばす。次のノートは、書き出すフレームでは 1 つ空くが、ずらしを入れないフレームでは隣
+  const near = { offset: 0.3 };
+  const tight = [f16(0, 0, 0), f16(1, 0, 1), { lane: 1, at: [0, 26, 192] }];
+  const before = makeCtx({ notes: tight, ...near });
+  assert.deepEqual(lengthsOf(before), { 1: 8, 2: 7 });
+  assert.equal(before.chart.notes.find(n => n.id === 3).frame - before.chart.notes.find(n => n.id === 2).end.frame, 2);
+  const ext = await runPlugin(FL, before);
+  assert.deepEqual(ext.notes.map(n => n.id), [2]);
+  const done = notesAfter(tight, ext);
+  assert.deepEqual(lengthsOf(makeCtx({ notes: done, ...near })), { 1: 8, 2: 8 });
+  const rawCtx = makeCtx({ notes: done });
+  const frz = rawCtx.chart.notes.find(n => n.id === 2);
+  assert.ok(rawCtx.chart.notes.find(n => n.id === 3).frame > frz.end.frame);
+});
+
+test('フリーズの長さをそろえる: 終点が細かい位置にあっても、このプラグインの置いた位置（印が奇数）でなければ、音価を読まない', async () => {
+  // 192 × 65536 分の位置にあるが、番号を 256 で割った余りが偶数（印でない）
+  const odd = { lane: 2, at: [0, 120, 192], end: [0, 124 * 65536 + 2, 192 * 65536] };
+  const specs = [f16(0, 0, 0), f16(1, 0, 1), odd];
+  const r = await runPlugin(FL, makeCtx({ notes: specs }));
+  assert.deepEqual(r.notes.map(n => n.id), [2]);
+  assert.deepEqual(r.report.items, [{ noteId: 3, text: '始点か終点が 192 分のグリッドに無いので、見ていません' }]);
+});
+
+test('フリーズの長さをそろえる: 速い BPM でも、前に伸ばしたフリーズを動かし直しで見落とさない（最大の音価ちょうどのフリーズ）', async () => {
+  // BPM 200・60fps: 16 分は 4.5 フレーム。1 フレームは 192 分で 2.7 個ぶん（外して置いた終点は、元の位置から 192 分で 2 個より離れる）
+  const opts = { bpms: [{ at: [0], bpm: 200 }] };
+  const specs = [f16(0, 0, 0), f16(1, 0, 1), f16(2, 0, 2), f16(3, 0, 3), f16(4, 1, 5), f16(5, 1, 7)];
+  const first = await runPlugin(FL, makeCtx({ notes: specs, ...opts, params: { max: 16 } }));
+  const extended = notesAfter(specs, first);
+  assert.deepEqual(Object.values(lengthsOf(makeCtx({ notes: extended, ...opts }))), [5, 5, 5, 5, 5, 5]);
+  assert.equal(first.report.summary[0], '見たフリーズ: 6 個');
+  const again = await runPlugin(FL, makeCtx({ notes: extended, ...opts, params: { max: 16 } }));
+  assert.equal(again.notes, undefined);
+  assert.equal(again.report.summary[0], '見たフリーズ: 6 個');
+  // 4 フレームのフリーズを足して「短いほうにそろえる」→ 前に伸ばしたものも、全部 4 に
+  const more = [...extended, { id: 7, lane: 6, at: [3, 1, 16], end: [3, 2, 16] }];
+  const short = await runPlugin(FL, makeCtx({ notes: more, ...opts, params: { max: 16, mode: 'short' } }));
+  assert.equal(short.report.summary[0], '見たフリーズ: 7 個');
+  assert.deepEqual(Object.values(lengthsOf(makeCtx({ notes: notesAfter(more, short), ...opts }))), [4, 4, 4, 4, 4, 4, 4]);
+});
+
+test('フリーズの長さをそろえる: 伸ばしたフリーズをコピーして貼り付けても（終点ごと動く）、あとで BPM を変えても、元の音価を読み取る', async () => {
+  const opts = { bpms: [{ at: [0], bpm: 200 }] };
+  const specs = [f16(0, 0, 0), f16(1, 0, 1)];
+  const first = await runPlugin(FL, makeCtx({ notes: specs, ...opts }));
+  assert.deepEqual(first.notes.map(n => n.id), [2]);
+  const [m, n, d] = normalizedEnd(first.notes[0].end);
+  // 貼り付け: 16 分 k 個ぶん後ろへ（始点も終点も同じだけ動く）
+  const pasted = k => {
+    const start = 1 + k;
+    const end = normalizedEnd({ measure: m, n: n + (k * d) / 16, d });
+    return { lane: 1, at: [Math.floor(start / 16), start % 16, 16], end };
+  };
+  const after = [...notesAfter(specs, first), { ...pasted(16), id: 3 }, { ...pasted(21), id: 4 }, { ...pasted(37), id: 5 }];
+  const ctx = makeCtx({ notes: after, ...opts });
+  assert.deepEqual(lengthsOf(ctx)[2], 5);
+  const again = await runPlugin(FL, ctx);
+  assert.equal(again.report.summary[0], '見たフリーズ: 5 個');
+  assert.deepEqual(again.report.items, []);
+  // 16 分として見る（12 分などに読み違えない）
+  assert.ok((again.report.table?.rows ?? []).every(row => row[1] === '1/16'));
+  const done = makeCtx({ notes: notesAfter(after, again), ...opts });
+  assert.equal(new Set(Object.values(lengthsOf(done))).size, 1);
+  // 「短いほうにそろえる」で、4 フレームのフリーズに合わせると、どれも 16 分として縮む（グリッドの位置で 4 フレームになる 2・3 は、16 分の位置へ戻る）
+  const base = [...notesAfter(after, again), { id: 6, lane: 5, at: [5, 1, 16], end: [5, 2, 16] }];
+  const short = await runPlugin(FL, makeCtx({ notes: base, ...opts, params: { mode: 'short' } }));
+  const last = makeCtx({ notes: notesAfter(base, short), ...opts });
+  assert.deepEqual(Object.values(lengthsOf(last)), [4, 4, 4, 4, 4, 4]);
+  assert.ok(short.report.table.rows.every(row => row[1] === '1/16'));
+  for (const id of [2, 3, 6]) {
+    const x = last.chart.notes.find(k => k.id === id);
+    assert.ok(Math.abs(x.end.beat - x.beat - 0.25) < 1e-9, `id ${id}`);
+  }
+
+  // BPM 260 でそろえたあと、BPM を 130 に変える（1 フレームの幅が半分になり、外した終点は元の位置から 2 フレームより離れる）
+  const fast = Array.from({ length: 8 }, (_, i) => f16(i % 7, i, i));
+  const run260 = await runPlugin(FL, makeCtx({ notes: fast, bpms: [{ at: [0], bpm: 260 }] }));
+  assert.ok(run260.notes.length > 0);
+  const slow = { bpms: [{ at: [0], bpm: 130 }] };
+  const kept = notesAfter(fast, run260);
+  const run130 = await runPlugin(FL, makeCtx({ notes: kept, ...slow }));
+  assert.equal(run130.report.summary[0], '見たフリーズ: 8 個');
+  assert.deepEqual(run130.report.items, []);
+  assert.equal(new Set(Object.values(lengthsOf(makeCtx({ notes: notesAfter(kept, run130), ...slow })))).size, 1);
+});
+
+test('フリーズの長さをそろえる: 長いフリーズの中に入っているフリーズ（前からある重なり）は、すぐ前のノートに重なっていなくても、触らずに知らせる', async () => {
+  // 1 のフリーズ（2 小節ぶん）の中に、同じレーンの 2（単押し）と 3（16 分のフリーズ）がある
+  const specs = [{ lane: 0, at: [0], end: [2] }, { lane: 0, at: [0, 1, 2] }, { lane: 0, at: [1, 1, 16], end: [1, 2, 16] }, { lane: 1, at: [1, 0, 16], end: [1, 1, 16] }];
+  const ctx = makeCtx({ notes: specs });
+  assert.deepEqual([lengthsOf(ctx)[3], lengthsOf(ctx)[4]], [7, 8]);
+  const r = await runPlugin(FL, ctx);
+  assert.equal(r.notes, undefined);
+  assert.deepEqual(r.report.items, [{ noteId: 3, text: '終点の位置を決められなかったので、そのままにしました' }]);
+});
+
+test('フリーズの長さをそろえる: 伸ばせず、縮めると 0 フレームになるときは、伸ばせない原因のフリーズも知らせる', async () => {
+  // BPM 240 の 64 分（0.94 フレーム）。3 は 0 フレームで、すぐ後ろに同じレーンのノート（伸ばせない）
+  const f64 = (lane, k) => ({ lane, at: [0, k, 64], end: [0, k + 1, 64] });
+  const specs = [f64(0, 0), f64(1, 1), f64(2, 8), f64(3, 16), { lane: 2, at: [0, 272, 1920] }];
+  const ctx = makeCtx({ notes: specs, bpms: [{ at: [0], bpm: 240 }] });
+  assert.deepEqual(lengthsOf(ctx), { 1: 1, 2: 1, 3: 0, 4: 1 });
+  const r = await runPlugin(FL, ctx);
+  assert.equal(r.notes, undefined);
+  assert.deepEqual(r.report.items, [
+    { noteId: 1, text: '縮めると長さが 0 フレームになるので、そろえていません' },
+    { noteId: 2, text: '縮めると長さが 0 フレームになるので、そろえていません' },
+    { noteId: 3, text: '伸ばすと次のノートに重なるので、そのままにしました' },
+    { noteId: 4, text: '縮めると長さが 0 フレームになるので、そろえていません' },
+  ]);
+});
