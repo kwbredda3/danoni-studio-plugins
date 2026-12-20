@@ -115,6 +115,7 @@ export const makeTiming = ({ bpms = [{ at: [0], bpm: 120 }], fps = 60, offset = 
  * sprites（背景・マスクの行）は { kind: 'back' | 'mask', at: [小節, n, d], path, depth?, locale?, animationName?, animationDuration?, selected?, id? } の配列。
  * animations は、エディタが出すアニメーション名の選択肢（作品の CSS・本体・作品の中で使っている名前）
  * keychs（キー変化の行）は { at: [小節, n, d], text, fadeIn?, fadeOut?, atStart?, selected?, id? } の配列
+ * project（作品全体）は { title?, dos, charts? }。書かなければ、ctx.project は無い（前のエディタと同じ）
  */
 export const makeCtx = ({
   keyMode = KEY_MODES[7],
@@ -130,6 +131,7 @@ export const makeCtx = ({
   bpms = [{ at: [0], bpm: 120 }],
   fps = 60,
   offset = 0,
+  project,
 } = {}) => {
   const timing = makeTiming({ bpms, fps, offset });
   const pos = timing.pos;
@@ -244,6 +246,7 @@ export const makeCtx = ({
     blankFrame: 200,
     startNumber: 0,
     params,
+    ...(project ? { project: { title: project.title ?? '', dos: project.dos, charts: project.charts ?? [] } } : {}),
     log() {},
   };
 };
@@ -295,3 +298,24 @@ export const overlaps = (ctx, result) => {
 };
 
 export const pluginFile = name => `${ROOT}plugins/${name}.js`;
+
+/**
+ * 返したファイル（files）が、エディタの決まりに合っているか（エディタの core/pluginV2.ts の checkFiles と同じ決まり）。
+ * 合っていれば null、合わなければ理由。エディタは、1 つでも合わなければ、結果を丸ごと断る（ノートなども入らない）
+ */
+export const filesError = files => {
+  if (files === undefined || files === null) return null;
+  if (!Array.isArray(files)) return 'files は配列で返す';
+  if (files.length > 4) return `ファイルは 4 個まで（${files.length} 個）`;
+  const names = new Set();
+  let chars = 0;
+  for (const [i, f] of files.entries()) {
+    if (!f || typeof f !== 'object' || typeof f.name !== 'string' || typeof f.text !== 'string') return `${i + 1} 番目: name と text は文字にする`;
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(f.name) || !/\.(?:txt|json|csv)$/.test(f.name)) return `${i + 1} 番目: 名前（${f.name}）が決まりに合わない`;
+    const key = f.name.toLowerCase();
+    if (names.has(key)) return `${i + 1} 番目: 同じ名前（${f.name}）が 2 回ある`;
+    names.add(key);
+    chars += f.text.length;
+  }
+  return chars > 10_000_000 ? `中身が合わせて ${chars} 文字（1000 万文字まで）` : null;
+};

@@ -103,6 +103,22 @@
       }
     },
     {
+      "id": "package-dos",
+      "file": "plugins/package-dos.js",
+      "version": "1.0.0",
+      "sha256": "157808b6905663e55ffa29a9e17d3ab00098aa89b903132031106e6ae1af5be1",
+      "name": {
+        "ja": "選曲パッケージの dos",
+        "en": "Song selection package dos",
+        "ko": "선곡 패키지 dos"
+      },
+      "description": {
+        "ja": "インポートの「別の曲として」で曲を追加してまとめた作品から、選曲パッケージ用の dos.txt を作成します（danoni_custom_musicSelect.js 向け）。譜面は変更しません。作成したファイルを保存して使用します",
+        "en": "Creates a dos.txt for a song selection package (for danoni_custom_musicSelect.js) from a project put together by adding songs with \"As a different song\" in Import. Charts are not changed. Save the created file and use it",
+        "ko": "가져오기에서 \"다른 곡으로\"를 선택해 곡을 추가하며 하나로 모은 작품에서 선곡 패키지용 dos.txt를 만듭니다(danoni_custom_musicSelect.js용). 채보는 변경하지 않습니다. 만든 파일을 저장해서 사용합니다"
+      }
+    },
+    {
       "id": "pattern-bias",
       "file": "plugins/pattern-bias.js",
       "version": "1.0.0",
