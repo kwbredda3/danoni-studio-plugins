@@ -105,8 +105,8 @@
     {
       "id": "package-dos",
       "file": "plugins/package-dos.js",
-      "version": "1.0.0",
-      "sha256": "157808b6905663e55ffa29a9e17d3ab00098aa89b903132031106e6ae1af5be1",
+      "version": "1.1.0",
+      "sha256": "d0af0ba70aeb0335fb9c3a8db303a6fe42a2f9940efca9b206a39e10b4066a54",
       "name": {
         "ja": "選曲パッケージの dos",
         "en": "Song selection package dos",

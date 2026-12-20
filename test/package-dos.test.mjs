@@ -180,15 +180,62 @@ test('選曲パッケージの dos: 譜面が無い・曲名が無い・曲の�
   assert.equal(over.r.message, '2 譜面目の曲の番号が、曲の数（1）を超えています');
 });
 
-test('選曲パッケージの dos: customjs は入力欄の値を書く。空にすると、作品の customjs のまま', async () => {
+test('選曲パッケージの dos: customjs は入力欄の値を書く。空（はじめの値）なら作品の customjs、作品にも無ければ danoni_custom_musicSelect.js', async () => {
   const dos = '|musicTitle=A,B,|musicUrl=a.mp3|difData=7,One::M,3|customjs=mine.js,other.js|left_data=1|';
-  assert.equal((await build(dos)).got.get('customjs'), 'danoni_custom_musicSelect.js');
+  const mine = await build(dos);
+  assert.equal(mine.got.get('customjs'), 'mine.js,other.js');
+  assert.ok(mine.r.report.summary.includes('customjs: mine.js,other.js'));
   assert.equal((await build(dos, { customjs: 'a.js,b.js' })).got.get('customjs'), 'a.js,b.js');
   assert.equal((await build(dos, { customjs: '' })).got.get('customjs'), 'mine.js,other.js');
+  const none = await build(dos.replace('|customjs=mine.js,other.js', ''));
+  assert.equal(none.got.get('customjs'), 'danoni_custom_musicSelect.js');
+  assert.ok(none.r.report.summary.includes('customjs: danoni_custom_musicSelect.js'));
+  assert.equal((await build(dos.replace('mine.js,other.js', ' '))).got.get('customjs'), 'danoni_custom_musicSelect.js');
   // 見出しの区切りになる字は、入力欄から入れない
   const cut = await build(dos, { customjs: 'a.js|evil=1\n' });
   assert.equal(cut.got.get('customjs'), 'a.jsevil=1');
   assert.equal(cut.got.has('evil'), false);
+});
+
+test('選曲パッケージの dos: 曲の順番は、譜面の並び順（その曲のはじめの譜面が出てくる順）。「作品の曲の順」にもできる', async () => {
+  // 作品の曲は A・B・C。譜面のタブは C・A・A・B の順（C の譜面を先頭へ動かした）。D は譜面の無い曲
+  const dos =
+    '|musicTitle=Pkg,ArtA,urlA,A,100$B,ArtB,urlB,,200$C,ArtC,urlC,,300$D,ArtD,urlD,,400|musicUrl=a.js$b.js$c.js$d.js|musicNo=2$0$0$1|' +
+    '|difData=7,C1::Mc,3$7,A1::Ma,3$7,A2::Ma,3$7,B1::Mb,3|endFrame=30$10$10$20|level=3$1$1$2|left_data=3|left2_data=1|left3_data=11|left4_data=2|';
+  const { r, got, text } = await build(dos);
+  assert.ok(r.files, r.message);
+  // 曲は C・A・B・D の順。1 曲目の欄は「パッケージ名,…,曲名」の形
+  assert.equal(got.get('musicTitle'), 'Pkg,ArtC,urlC,C,300$A,ArtA,urlA,,100$B,ArtB,urlB,,200$D,ArtD,urlD,,400');
+  assert.equal(got.get('musicUrl'), 'c.js$a.js$b.js$d.js');
+  assert.equal(got.get('previewMusicUrl'), './preview/c.m3u8$./preview/a.m3u8$./preview/b.m3u8$./preview/d.m3u8');
+  assert.equal(got.get('musicNo'), '0$1$1$2');
+  // 譜面は動かさない（譜面ごとの値は、作品のまま）
+  assert.equal(got.get('difData'), '7,C1::Mc,3$7,A1::Ma,3$7,A2::Ma,3$7,B1::Mb,3');
+  assert.equal(got.get('left_data'), '3');
+  assert.equal(got.get('left2_data'), '1');
+  assert.equal(got.get('left4_data'), '2');
+  assert.deepEqual([1, 2, 3, 4].map(n => got.get(`level${n}`)), ['3', '1', '1', '2']);
+  assert.deepEqual([1, 2, 3, 4].map(n => got.get(`BPM${n}`)), ['300', '100', '100', '200']);
+  assert.equal(got.get('endFrame'), '30$10$10$20');
+  assert.match(text, /title  : `C`,[\s\S]*time   : `30`,[\s\S]*title  : `A`,[\s\S]*time   : `10`,/);
+  assert.deepEqual(r.report.table.rows.map(row => row[1]), ['C', 'A', 'B', 'D']);
+  assert.ok(r.report.summary.some(line => line.includes('譜面の並び順に合わせました')));
+
+  // 「作品の曲の順」: 曲は作品のまま
+  const kept = await build(dos, { order: 'music' });
+  assert.equal(kept.got.get('musicTitle'), 'Pkg,ArtA,urlA,A,100$B,ArtB,urlB,,200$C,ArtC,urlC,,300$D,ArtD,urlD,,400');
+  assert.equal(kept.got.get('musicNo'), '2$0$0$1');
+  assert.ok(!kept.r.report.summary.some(line => line.includes('譜面の並び順に合わせました')));
+
+  // 作品に previewMusicUrl があれば、曲と同じ順に並べ直す
+  const pv = await build(dos.replace('|left_data=3|', '|previewMusicUrl=pa$pb$pc$pd|left_data=3|'));
+  assert.equal(pv.got.get('previewMusicUrl'), 'pc$pa$pb$pd');
+
+  // 譜面の並びが曲の順のままなら、何も変わらない（知らせも出ない）
+  const plain = '|musicTitle=A,x,$B,y,|musicUrl=a.js$b.js|musicNo=0$1|difData=7,A1::M,3$7,B1::M,3|left_data=1|left2_data=2|';
+  const same = await build(plain);
+  assert.equal(same.text, (await build(plain, { order: 'music' })).text);
+  assert.ok(!same.r.report.summary.some(line => line.includes('譜面の並び順に合わせました')));
 });
 
 test('選曲パッケージの dos: プレビューは、切れば書かない。作品に previewMusicUrl があれば、そのまま', async () => {

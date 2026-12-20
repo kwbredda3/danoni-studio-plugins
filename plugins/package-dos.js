@@ -20,7 +20,11 @@
       title: 'パッケージ名',
       titleHint: '選曲画面のタイトルになる名前です。空のときは、1 曲目の曲名の欄の名前を使用します',
       customjs: 'customjs',
-      customjsHint: 'dos.txt に書く customjs です。空のときは、作品の customjs をそのまま書きます',
+      customjsHint: 'dos.txt に書く customjs です。空のときは、作品の customjs をそのまま書きます（作品にも無ければ danoni_custom_musicSelect.js）',
+      order: '曲の順番',
+      orderChart: '譜面の並び順',
+      orderMusic: '作品の曲の順',
+      orderHint: '選曲画面に並ぶ曲の順番です。「譜面の並び順」では、譜面のタブを並べ替えると曲の順番も変わります（その曲のはじめの譜面が出てくる順）',
       preview: '曲のプレビューを書く',
       previewHint: 'previewMusicUrl に ./preview/（音源の名前）.m3u8 を並べます。作品に previewMusicUrl があれば、そのまま書きます',
       needNewer: 'このエディタでは使用できません。エディタを更新してから、もう一度実行してください',
@@ -48,6 +52,7 @@
       warnLocaleTitle: '{0} は、そのまま書きました（パッケージ名は入りません）',
       noteDropped: 'エディタの復元用の情報（dne_ など {0} 件）は含めていません',
       noteOrder: '譜面のブロックの順番は変更しないでください（$ で並べたヘッダーが、この順番に合わせてあります）',
+      noteSongOrder: '曲の順番は、譜面の並び順に合わせました（作品の曲の順とは違います）',
       colNo: '番号',
       colSong: '曲名',
       colArtist: 'アーティスト',
@@ -67,7 +72,11 @@
       title: 'Package name',
       titleHint: "The name used as the title of the song selection screen. If empty, the name in the first song's title field is used",
       customjs: 'customjs',
-      customjsHint: "The customjs written to dos.txt. If empty, the project's customjs is written as is",
+      customjsHint: "The customjs written to dos.txt. If empty, the project's customjs is written as is (danoni_custom_musicSelect.js if the project has none)",
+      order: 'Song order',
+      orderChart: 'Order of the charts',
+      orderMusic: 'Order of the songs in the project',
+      orderHint: 'The order of the songs on the song selection screen. With "Order of the charts", reordering the chart tabs also changes the song order (songs are listed in the order their first chart appears)',
       preview: 'Write song previews',
       previewHint: 'Lists ./preview/(audio file name).m3u8 in previewMusicUrl. If the project has previewMusicUrl, it is written as is',
       needNewer: 'This plugin cannot be used in this editor. Update the editor and run it again',
@@ -95,6 +104,7 @@
       warnLocaleTitle: '{0} was written as is (the package name is not included in it)',
       noteDropped: 'Editor restore info (dne_ etc.) is not included (count: {0})',
       noteOrder: 'Do not change the order of the chart blocks (headers listed with $ follow this order)',
+      noteSongOrder: 'The song order was matched to the order of the charts (it differs from the order of the songs in the project)',
       colNo: 'No.',
       colSong: 'Song title',
       colArtist: 'Artist',
@@ -114,7 +124,11 @@
       title: '패키지 이름',
       titleHint: '선곡 화면의 타이틀이 되는 이름입니다. 비어 있으면 1번째 곡의 곡명 칸에 있는 이름을 사용합니다',
       customjs: 'customjs',
-      customjsHint: 'dos.txt에 적는 customjs입니다. 비어 있으면 작품의 customjs를 그대로 적습니다',
+      customjsHint: 'dos.txt에 적는 customjs입니다. 비어 있으면 작품의 customjs를 그대로 적습니다(작품에도 없으면 danoni_custom_musicSelect.js)',
+      order: '곡 순서',
+      orderChart: '채보 순서',
+      orderMusic: '작품의 곡 순서',
+      orderHint: '선곡 화면에 나열되는 곡의 순서입니다. "채보 순서"를 선택하면 채보 탭의 순서를 바꿀 때 곡의 순서도 바뀝니다(각 곡의 첫 번째 채보가 나오는 순서)',
       preview: '곡 미리 듣기 적기',
       previewHint: 'previewMusicUrl에 ./preview/(음원 이름).m3u8을 나열합니다. 작품에 previewMusicUrl이 있으면 그대로 적습니다',
       needNewer: '이 에디터에서는 사용할 수 없습니다. 에디터를 업데이트한 뒤 다시 실행해 주세요',
@@ -142,6 +156,7 @@
       warnLocaleTitle: '{0}은(는) 그대로 적었습니다(패키지 이름은 들어가지 않습니다)',
       noteDropped: '에디터의 복원 정보(dne_ 등 {0}건)는 포함하지 않았습니다',
       noteOrder: '채보 블록의 순서는 변경하지 마세요($로 나열한 헤더가 이 순서에 맞춰져 있습니다)',
+      noteSongOrder: '곡의 순서는 채보 순서에 맞췄습니다(작품의 곡 순서와 다릅니다)',
       colNo: '번호',
       colSong: '곡명',
       colArtist: '아티스트',
@@ -360,7 +375,8 @@
         dropped++;
         continue;
       }
-      if (key === 'customjs' && opt.customjs !== '') continue;
+      // customjs は、下でまとめて決める（入力欄 → 作品の customjs → 既定）
+      if (key === 'customjs') continue;
       if (key === 'previewMusicUrl') hasPreview = true;
       if (isKeyDef(key)) {
         keep(globals, key, value);
@@ -458,8 +474,35 @@
     if (unused.length > 0) warnings.push(fmt(t.warnUnused, namesOf(unused)));
     for (const key of M.keys()) if (/^musicTitle[A-Z][a-z]$/.test(key)) warnings.push(fmt(t.warnLocaleTitle, key));
 
+    // ---- 曲の順番 ----
+    // 「譜面の並び順」: その曲のはじめの譜面が出てくる順に、曲を並べ直す（譜面のタブを並べ替えると、曲の順番も変わる）。
+    // 譜面の無い曲は、後ろへ（元の順）。譜面の並びは変えない
+    let songsMoved = false;
+    if (opt.order === 'chart') {
+      const seen = [];
+      for (const c of charts) if (!seen.includes(c.musicNo)) seen.push(c.musicNo);
+      for (let m = 0; m < musics.length; m++) if (!seen.includes(m)) seen.push(m);
+      songsMoved = seen.some((m, i) => m !== i);
+      if (songsMoved) {
+        const moved = seen.map(m => musics[m]);
+        // 1 曲目の「4 番目の曲名」は、1 曲目でなくなれば曲名そのもの（上で title に入れてある）
+        musics.splice(0, musics.length, ...moved);
+        for (const c of charts) c.musicNo = seen.indexOf(c.musicNo);
+        // 作品に書いてある previewMusicUrl（曲の数だけ並べたもの）も、同じ順に
+        const pv = globals.find(([key]) => key === 'previewMusicUrl');
+        if (pv) {
+          const cells = pv[1].split('$');
+          if (cells.length === seen.length) {
+            pv[1] = seen.map(m => cells[m]).join('$');
+            expected.set('previewMusicUrl', pv[1]);
+          }
+        }
+      }
+    }
+
     // ---- 選曲パッケージが決める見出し ----
     const preview = opt.preview && !hasPreview;
+    const customjs = opt.customjs !== '' ? opt.customjs : (M.get('customjs') ?? '').replace(/[\r\n]/g, '').trim() || 'danoni_custom_musicSelect.js';
     expected.set(
       'musicTitle',
       musics.map((m, i) => [i === 0 ? packageTitle : m.title, m.artist, m.url, i === 0 ? m.title : m.alt, m.bpm].join(',')).join('$'),
@@ -499,12 +542,12 @@
       ['musicSelect', 'true'],
       ['difSelectorUse', 'false'],
       ['msLocalStorageSplit', 'true'],
-      ...(opt.customjs !== '' ? [['customjs', opt.customjs]] : []),
+      ['customjs', customjs],
       ['makerView', 'true'],
     ];
     for (const [key, value] of tail) expected.set(key, value);
 
-    return { model: { packageTitle, musics, makers, charts, tail, globals, preview }, expected, warnings, dropped };
+    return { model: { packageTitle, musics, makers, charts, tail, globals, preview, customjs, songsMoved }, expected, warnings, dropped };
   };
 
   // ---- 書く ----
@@ -683,7 +726,7 @@
   danoniEditor.registerPlugin({
     id: 'package-dos',
     name: t.name,
-    version: '1.0.0',
+    version: '1.1.0',
     description: t.description,
     actions: [
       {
@@ -691,7 +734,18 @@
         label: t.run,
         params: [
           { id: 'title', label: t.title, type: 'text', default: '', description: t.titleHint },
-          { id: 'customjs', label: t.customjs, type: 'text', default: 'danoni_custom_musicSelect.js', description: t.customjsHint },
+          { id: 'customjs', label: t.customjs, type: 'text', default: '', description: t.customjsHint },
+          {
+            id: 'order',
+            label: t.order,
+            type: 'select',
+            default: 'chart',
+            options: [
+              { value: 'chart', label: t.orderChart },
+              { value: 'music', label: t.orderMusic },
+            ],
+            description: t.orderHint,
+          },
           { id: 'preview', label: t.preview, type: 'checkbox', default: true, description: t.previewHint },
         ],
         run(ctx) {
@@ -702,6 +756,8 @@
             // | と改行は、見出しの区切りになるので入れない
             customjs: String(ctx.params.customjs ?? '').replace(/[|\r\n]/g, '').trim(),
             preview: ctx.params.preview !== false,
+            // 選べる前のエディタ・知らない値は、譜面の並び順
+            order: ctx.params.order === 'music' ? 'music' : 'chart',
           };
           const a = analyze(dos, opt);
           if (a.error) return { message: a.error };
@@ -718,7 +774,8 @@
               summary: [
                 fmt(t.sumPackage, model.packageTitle),
                 fmt(t.sumCount, model.musics.length, model.charts.length, text.length),
-                ...(opt.customjs !== '' ? [fmt(t.sumCustomjs, opt.customjs)] : []),
+                fmt(t.sumCustomjs, model.customjs),
+                ...(model.songsMoved ? [t.noteSongOrder] : []),
                 ...warnings,
                 ...(a.dropped > 0 ? [fmt(t.noteDropped, a.dropped)] : []),
                 t.noteOrder,
