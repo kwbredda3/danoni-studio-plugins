@@ -10,6 +10,11 @@
 //    - 変えるのは、選曲パッケージのための所だけ（曲名の欄・制作者・BPM・blankFrame の番号つき・customjs など）
 // 3. これまでの選曲パッケージと同じ骨組みの JS を書く（曲の一覧 → 制作者 → 譜面のブロック → 結合）
 // 4. その JS がすることを、ここでもなぞって（assemble）、2 と同じになるか確かめる。違えば、ファイルを作らない
+//
+// 選曲単品モード（URL に scoreId を付けて、1 曲だけを出す形）のタイトル:
+// - 色は、その譜面の矢印色から作る（単品の作品と同じ。パッケージの titlegrd・titlearrowgrd は使わない）
+// - 譜面ごとのヘッダーに single_titlesize のように書いた値は、単品モードのときだけ、single_ を外した名前で効く
+//   （エディタは、titlegrd などを作品全体でしか持てないので、別の名前で持つ。同じ曲のどれかの譜面に書けば、その曲の全部の譜面に効く）
 (() => {
   const T = {
     ja: {
@@ -53,6 +58,8 @@
       noteDropped: 'エディタの復元用の情報（dne_ など {0} 件）は含めていません',
       noteOrder: '譜面のブロックの順番は変更しないでください（$ で並べたヘッダーが、この順番に合わせてあります）',
       noteSongOrder: '曲の順番は、譜面の並び順に合わせました（作品の曲の順とは違います）',
+      noteSingle: '選曲単品モードだけで使用するヘッダー（single_◯◯）: {0} 曲',
+      warnSingleRange: '譜面の番号が合わない single_ のヘッダーは、そのまま書きました: {0}',
       colNo: '番号',
       colSong: '曲名',
       colArtist: 'アーティスト',
@@ -105,6 +112,8 @@
       noteDropped: 'Editor restore info (dne_ etc.) is not included (count: {0})',
       noteOrder: 'Do not change the order of the chart blocks (headers listed with $ follow this order)',
       noteSongOrder: 'The song order was matched to the order of the charts (it differs from the order of the songs in the project)',
+      noteSingle: 'Headers used only in single-song mode (single_...): {0} song(s)',
+      warnSingleRange: 'single_ headers whose number does not match any chart were written as is: {0}',
       colNo: 'No.',
       colSong: 'Song title',
       colArtist: 'Artist',
@@ -157,6 +166,8 @@
       noteDropped: '에디터의 복원 정보(dne_ 등 {0}건)는 포함하지 않았습니다',
       noteOrder: '채보 블록의 순서는 변경하지 마세요($로 나열한 헤더가 이 순서에 맞춰져 있습니다)',
       noteSongOrder: '곡의 순서는 채보 순서에 맞췄습니다(작품의 곡 순서와 다릅니다)',
+      noteSingle: '단일 곡 모드에서만 사용하는 헤더(single_◯◯): {0}곡',
+      warnSingleRange: '채보 번호가 맞지 않는 single_ 헤더는 그대로 적었습니다: {0}',
       colNo: '번호',
       colSong: '곡명',
       colArtist: '아티스트',
@@ -223,6 +234,8 @@
   ]);
 
   const round2 = v => String(Math.round(v * 100) / 100);
+  /** 選曲単品モードのときだけ効かせる見出しの頭 */
+  const SINGLE = 'single_';
 
   /**
    * 作品全体の dos を、選曲パッケージの形（model）と、出来上がりに入るはずの見出し（expected）にする。
@@ -324,6 +337,7 @@
         setting: [],
         data: [],
         verbatim: [],
+        single: [],
       };
       musics[musicNo].charts.push(chart);
       return chart;
@@ -351,6 +365,7 @@
 
     let dropped = 0;
     let hasPreview = false;
+    const singleOut = [];
     const numbered = new Set();
     const pending = [];
     const keep = (list, key, value) => {
@@ -377,6 +392,17 @@
       }
       // customjs は、下でまとめて決める（入力欄 → 作品の customjs → 既定）
       if (key === 'customjs') continue;
+      // 選曲単品モードの見出し（single_titlesize14 など。番号なしは 1 譜面目）。出来上がりの dos には、単品モードのときだけ足す
+      if (key.startsWith(SINGLE)) {
+        const sm = /^(.*?)(\d*)$/.exec(key.slice(SINGLE.length));
+        const c = sm[2] === '' ? charts[0] : charts[chartNo(sm[2]) - 1];
+        if (c && sm[1] !== '') c.single.push([sm[1], value]);
+        else {
+          keep(globals, key, value);
+          singleOut.push(key);
+        }
+        continue;
+      }
       if (key === 'previewMusicUrl') hasPreview = true;
       if (isKeyDef(key)) {
         keep(globals, key, value);
@@ -448,6 +474,7 @@
     }
     // 番号の無い見出し: ほかの譜面に番号つきがあるものは 1 譜面目の所へ、無いものは全体の所へ（どちらも名前はそのまま）
     for (const [key, value] of pending) keep(numbered.has(key) ? charts[0].setting : globals, key, value);
+    if (singleOut.length > 0) warnings.push(fmt(t.warnSingleRange, singleOut.join(', ')));
 
     // ---- 制作者 ----
     const makers = new Map();
@@ -538,6 +565,44 @@
         c.verbatim.push([`blankFrame${i + 1}`, c.blankFrame]);
       }
     });
+    // ---- 選曲単品モードのタイトル ----
+    // 番号なしで書いてある見出し（作品全体・1 譜面目）の名前。大文字と小文字だけ違う名前があると、本体は titleSize を titlesize より先に読む
+    const plainNames = [...globals, ...charts[0].setting].map(([key]) => key);
+    const sameNames = name => [name, ...plainNames.filter(k => k !== name && k.toLowerCase() === name.toLowerCase())];
+    const plainOf = name => [...charts[0].setting, ...globals].find(([key]) => key === name)?.[1] ?? '';
+    charts.forEach((c, i) => {
+      const rows = new Map();
+      // 色は、その譜面の矢印色から（本体が、単品の作品でタイトルの色を決めるのと同じ。1 番目と 3 番目）
+      const own = i === 0 ? '' : (c.setting.find(([key]) => key === 'setColor')?.[1] ?? '');
+      const colors = (own || plainOf('setColor') || plainOf('setColor1'))
+        .split(',')
+        .map(v => v.trim().replaceAll('0x', '#').split(':')[0]);
+      const ok = v => /^#?[0-9A-Za-z]+$/.test(v ?? '');
+      if (ok(colors[0])) {
+        for (const name of sameNames('titlegrd')) rows.set(name, `${colors[0]}:${ok(colors[2]) ? colors[2] : colors[0]}`);
+        for (const name of sameNames('titlearrowgrd')) rows.set(name, colors[0]);
+      }
+      // その譜面に書いてある値。無い名前は、同じ曲のほかの譜面（前から）のもの
+      const mates = [c, ...charts.filter(x => x !== c && x.musicNo === c.musicNo)];
+      const seen = new Set();
+      for (const mate of mates) {
+        const here = new Set();
+        for (const [name, value] of mate.single) {
+          const low = name.toLowerCase();
+          if (seen.has(low)) continue;
+          here.add(low);
+          // 大文字と小文字だけ違う名前（上の色の行・作品全体の titleSize など）にも、同じ値を書く
+          for (const same of new Set([...sameNames(name), ...[...rows.keys()].filter(k => k.toLowerCase() === low)])) {
+            rows.delete(same);
+            rows.set(same, value);
+          }
+        }
+        for (const low of here) seen.add(low);
+      }
+      c.singleRows = [...rows];
+    });
+    const singleSongs = new Set(charts.filter(c => c.single.length > 0).map(c => c.musicNo)).size;
+
     const tail = [
       ['musicSelect', 'true'],
       ['difSelectorUse', 'false'],
@@ -547,7 +612,7 @@
     ];
     for (const [key, value] of tail) expected.set(key, value);
 
-    return { model: { packageTitle, musics, makers, charts, tail, globals, preview, customjs, songsMoved }, expected, warnings, dropped };
+    return { model: { packageTitle, musics, makers, charts, tail, globals, preview, customjs, songsMoved, singleSongs }, expected, warnings, dropped };
   };
 
   // ---- 書く ----
@@ -617,6 +682,7 @@
         for (const e of c.verbatim) L.push(tpl(row(e)));
         L.push('`;');
       }
+      if (c.singleRows.length > 0) L.push('', `new_data.single = ${lit(`|${c.singleRows.map(([key, value]) => `${key}=${value}`).join('|')}|`)};`);
       L.push('', 'dosDataSetting();');
     });
 
@@ -659,6 +725,16 @@
     L.push('', BAR, '// 作品全体のヘッダー', 'dos += `', '\t//-----------------------');
     for (const e of [...model.tail, ...model.globals]) L.push(tpl(row(e)));
     L.push('`;');
+    L.push('', BAR);
+    L.push('// 選曲単品モード（URL に scoreId があるとき）は、その譜面のタイトルの設定を足す（同じ名前は、あとに書いたものが使われる）');
+    L.push('// new_data.single に書いた値（色は、その譜面の矢印色。ほかは、譜面ごとのヘッダーの single_◯◯）');
+    L.push('if (typeof document !== `undefined`) {');
+    L.push('\tconst query = new URL(document.location).searchParams.get(`scoreId`);');
+    L.push('\tif (query !== null) {');
+    L.push('\t\tconst picked = dos_data[parseInt(query, 10) || 0];');
+    L.push('\t\tif (picked && picked.single) dos += `\t${picked.single}\n`;');
+    L.push('\t}');
+    L.push('}');
 
     L.push('', BAR);
     L.push('function dosDataSetting () {');
@@ -714,6 +790,12 @@
     return out;
   };
 
+  /** 選曲単品モード（scoreId = i）で足される文字 */
+  const assembleSingle = (model, i) => {
+    const rows = model.charts[i]?.singleRows ?? [];
+    return rows.length > 0 ? `\t|${rows.map(([key, value]) => `${key}=${value}`).join('|')}|\n` : '';
+  };
+
   /** 出来上がりの dos が、入るはずの見出しと同じか。違う名前を返す */
   const diffKeys = (flat, expected) => {
     const got = parseEntries(flat);
@@ -726,7 +808,7 @@
   danoniEditor.registerPlugin({
     id: 'package-dos',
     name: t.name,
-    version: '1.1.0',
+    version: '1.2.0',
     description: t.description,
     actions: [
       {
@@ -764,6 +846,9 @@
           const { model, expected, warnings } = a;
           const bad = diffKeys(assemble(model), expected);
           if (bad.length > 0) return { message: fmt(t.mismatch, bad.length, bad.slice(0, 5).join(', ')) };
+          // 単品モードで足す値に | があると、見出しが切れる（エディタは | の入った値を書き出さないが、確かめておく）
+          const cut = model.charts.findIndex((c, i) => parseEntries(assembleSingle(model, i)).size !== c.singleRows.length);
+          if (cut >= 0) return { message: fmt(t.mismatch, 1, `single_ (${cut + 1})`) };
           const text = emit(model);
           const makersOf = m => [...new Set(m.charts.map(c => c.maker).filter(v => v !== ''))].join(' / ');
           return {
@@ -776,6 +861,7 @@
                 fmt(t.sumCount, model.musics.length, model.charts.length, text.length),
                 fmt(t.sumCustomjs, model.customjs),
                 ...(model.songsMoved ? [t.noteSongOrder] : []),
+                ...(model.singleSongs > 0 ? [fmt(t.noteSingle, model.singleSongs)] : []),
                 ...warnings,
                 ...(a.dropped > 0 ? [fmt(t.noteDropped, a.dropped)] : []),
                 t.noteOrder,

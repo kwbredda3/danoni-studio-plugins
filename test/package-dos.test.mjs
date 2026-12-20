@@ -414,3 +414,95 @@ test('選曲パッケージの dos: 乱数で作った作品（記号まじり�
   }
   assert.equal(made, 150);
 });
+
+// ---- 選曲単品モード（URL に scoreId）のタイトル ----
+
+/** ページの URL を決めて、できた dos.txt を動かす */
+const runJsAt = (text, search) => {
+  const scope = { g_externalDos: '', document: { location: `https://example.test/pkg/index.html${search}` }, URL };
+  vm.runInNewContext(`${text}\nexternalDosInit();`, scope);
+  return entries(scope.g_externalDos);
+};
+
+test('選曲パッケージの dos: 単品モードでは、タイトルの色がその譜面の矢印色になる（パッケージの色は、選曲画面だけ）', async () => {
+  const dos = `${BASE}\n|titlegrd=#aaaaaa,#bbbbbb|titlearrowgrd=#cccccc|setColor3=0x555555,0x666666,0x777777:0x888888|`;
+  const { r, text, got } = await build(dos);
+  assert.equal(filesError(r.files), null);
+  // scoreId が無ければ、パッケージの色のまま（document の無い所で動かしても落ちない）
+  assert.equal(got.get('titlegrd'), '#aaaaaa,#bbbbbb');
+  assert.equal(got.get('titlearrowgrd'), '#cccccc');
+  assert.deepEqual([...runJsAt(text, '')], [...got]);
+  assert.deepEqual([...runJsAt(text, '?other=1')], [...got]);
+  // 1 譜面目・2 譜面目は色が 2 つ（3 番目が無いので 1 番目だけ）。3 譜面目は 0x → # にして、グラデーションの 1 つ目
+  const at = id => runJsAt(text, `?scoreId=${id}`);
+  assert.equal(at(0).get('titlegrd'), '#111111:#111111');
+  assert.equal(at(0).get('titlearrowgrd'), '#111111');
+  assert.equal(at(1).get('titlegrd'), '#333333:#333333');
+  assert.equal(at(2).get('titlegrd'), '#555555:#777777');
+  assert.equal(at(2).get('titlearrowgrd'), '#555555');
+  // 本体と同じく、数字でない scoreId は 0。譜面の数を超えた番号では、何も足さない
+  assert.equal(at('abc').get('titlegrd'), '#111111:#111111');
+  assert.equal(at(99).get('titlegrd'), '#aaaaaa,#bbbbbb');
+  // ほかの見出しは、単品モードでも同じ
+  for (const [key, value] of got) if (!/^title/.test(key)) assert.equal(at(1).get(key), value, key);
+});
+
+test('選曲パッケージの dos: single_ のヘッダーは、単品モードのときだけ、single_ を外した名前で入る', async () => {
+  const dos = [
+    BASE,
+    '|titlegrd=#aaaaaa|titleSize=50|',
+    // 2 譜面目（2 曲目）に書く。3 譜面目は同じ曲
+    '|single_titlesize2=40|single_titlegrd2=180deg,#ff0000,#ffffff$#00ff00|single_titlefont2=Century Gothic|',
+    '|single_titlesize3=44|',
+  ].join('\n');
+  const { r, text, got } = await build(dos);
+  assert.equal(filesError(r.files), null);
+  // ふだんの dos には入らない
+  for (const key of got.keys()) assert.ok(!key.startsWith('single_'), key);
+  assert.equal(got.get('titleSize'), '50');
+  assert.equal(got.get('titlesize'), undefined);
+  assert.ok(r.report.summary.includes('選曲単品モードだけで使用するヘッダー（single_◯◯）: 1 曲'));
+  const at = id => runJsAt(text, `?scoreId=${id}`);
+  // 2 譜面目: 書いた値。大文字と小文字だけ違う名前（titleSize）が作品にあれば、そちらにも同じ値（本体は titleSize を先に読む）
+  assert.equal(at(1).get('titlesize'), '40');
+  assert.equal(at(1).get('titleSize'), '40');
+  assert.equal(at(1).get('titlegrd'), '180deg,#ff0000,#ffffff$#00ff00');
+  assert.equal(at(1).get('titlefont'), 'Century Gothic');
+  assert.equal(at(1).get('titlearrowgrd'), '#333333');
+  assert.equal(at(1).get('titleArrowgrd'), undefined);
+  // 3 譜面目: 自分の値が先。無い名前は、同じ曲の 2 譜面目のもの。矢印の色は自分の矢印色
+  assert.equal(at(2).get('titlesize'), '44');
+  assert.equal(at(2).get('titleSize'), '44');
+  assert.equal(at(2).get('titlegrd'), '180deg,#ff0000,#ffffff$#00ff00');
+  assert.equal(at(2).get('titlefont'), 'Century Gothic');
+  assert.equal(at(2).get('titlearrowgrd'), '#555555');
+  // 1 譜面目（別の曲）には効かない
+  assert.equal(at(0).get('titleSize'), '50');
+  assert.equal(at(0).get('titlefont'), undefined);
+  assert.equal(at(0).get('titlegrd'), '#111111:#111111');
+});
+
+test('選曲パッケージの dos: 番号なしの single_ は 1 譜面目。譜面の番号が合わないものは、そのまま書いて知らせる', async () => {
+  const { r, text, got } = await build(`${BASE}\n|single_titlesize=30|single_titlesize9=20|single_customTitleUse1=true|`);
+  assert.equal(filesError(r.files), null);
+  assert.equal(got.get('single_titlesize9'), '20');
+  assert.equal(got.get('single_titlesize'), undefined);
+  assert.ok(r.report.summary.includes('譜面の番号が合わない single_ のヘッダーは、そのまま書きました: single_titlesize9'));
+  const at0 = runJsAt(text, '?scoreId=0');
+  assert.equal(at0.get('titlesize'), '30');
+  assert.equal(at0.get('customTitleUse'), 'true');
+  assert.equal(runJsAt(text, '?scoreId=1').get('titlesize'), undefined);
+});
+
+test('選曲パッケージの dos: 大文字と小文字だけ違う名前が作品にあっても、単品モードの値が使われる', async () => {
+  // 作品全体は titleArrowgrd（エディタのヘッダーの欄の名前）、単品モードは小文字で書いた場合。本体は titleArrowgrd を先に読む
+  const { text } = await build(`${BASE}\n|titleArrowgrd=#cccccc|single_titlearrowgrd2=#ffffff30|single_titleSize2=40|`);
+  const at1 = runJsAt(text, '?scoreId=1');
+  assert.equal(at1.get('titleArrowgrd'), '#ffffff30');
+  assert.equal(at1.get('titlearrowgrd'), '#ffffff30');
+  assert.equal(at1.get('titleSize'), '40');
+  // 書いていない譜面は、矢印色（こちらも両方の名前に）
+  const at0 = runJsAt(text, '?scoreId=0');
+  assert.equal(at0.get('titleArrowgrd'), '#111111');
+  assert.equal(at0.get('titlearrowgrd'), '#111111');
+});
