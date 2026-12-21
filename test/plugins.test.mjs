@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { KEY_MODES, lanesAfter, loadPlugin, makeCtx, overlaps, plainMode, pluginFile, runPlugin } from './harness.mjs';
 
@@ -161,6 +164,325 @@ test('グリッドのチェック: 選んでいるノートがあれば、その
   const ctx = makeCtx({ notes: [{ lane: 0, at: [0, 1, 12] }, { lane: 1, at: [1, 1, 12], selected: true }] });
   const r = await runPlugin(pluginFile('grid-check'), ctx);
   assert.deepEqual(r.report.items.map(i => i.noteId), [2]);
+});
+
+// グリッドに合わせる（BPM 120・60fps: 全音符 = 120 フレーム。f フレーム = 全音符の f/120）
+const GC = pluginFile('grid-check');
+const fixRun = (ctx, lang) => runPlugin(GC, lang ? { ...ctx, lang } : ctx, 'fix');
+
+test('グリッドに合わせる: ずれが 1 フレームより小さいノートを、いちばん近いグリッドの位置へ動かす。大きくずれたノートは動かさず、選ぶ。48 分・64 分の位置は動かさない', async () => {
+  const notes = [
+    { lane: 0, at: [0, 101, 400] }, // 1/4 から 0.3 フレーム後ろ
+    { lane: 1, at: [0, 97, 192] }, // 1/2 から 192 分 1 つ後ろ（0.625 フレーム）
+    { lane: 2, at: [0, 107, 400] }, // 1/4 から 2.1 フレーム後ろ
+    { lane: 3, at: [1], end: [1, 77, 1200] }, // 終点が 1/16 から 0.2 フレーム後ろ
+    { lane: 4, at: [0, 18000000001, 72000000000] }, // 分母がとても大きい（グリッドに揃えずに取り込んだ譜面）
+    { lane: 5, at: [0, 3, 16] }, // 乗っている
+    { lane: 6, at: [0, 13, 48] }, // 48 分（1/4 から 2.5 フレーム）＝わざと置いた位置
+    { lane: 7, at: [0, 3, 4], end: [0, 49, 64] }, // 終点が 64 分（3/4 から 1.875 フレーム）
+  ];
+  const ctx = makeCtx({ notes });
+  const r = await fixRun(ctx);
+  assert.deepEqual(
+    r.notes.map(n => [n.id, n.measure, n.n, n.d, n.end && [n.end.measure, n.end.n, n.end.d]]),
+    [
+      [1, 0, 1, 4, undefined],
+      [5, 0, 1, 4, undefined],
+      [2, 0, 1, 2, undefined],
+      [4, 1, 0, 1, [1, 1, 16]], // 始点は、もらった位置のまま
+    ],
+  );
+  assert.deepEqual(r.select, [3], 'まだ乗っていないノートを選ぶ');
+  assert.deepEqual(r.report.summary, [
+    'グリッドに合わせたノート: 4 個',
+    'ずれが 1 フレーム以上なので、動かさなかったノート: 1 個',
+    '48 分・64 分のグリッドに乗っているノート（フリーズの終点も）は、わざと置いたものとして動かしませんでした: 2 個',
+  ]);
+  assert.equal(r.message, '4 個のノートをグリッドに合わせました');
+  const text = new Map(r.report.items.map(i => [i.noteId, i.text]));
+  assert.equal(r.report.items[0].noteId, 3, '動かさなかったノートが先');
+  assert.equal(text.get(3), 'ずれが大きいので、動かしていません（2.10 フレーム）');
+  assert.equal(text.get(1), 'グリッドに合わせました（ずれ 0.30 フレーム）');
+  assert.match(text.get(2), /^グリッドに合わせました（ずれ 0\.6[23] フレーム）$/);
+  assert.equal(text.get(4), '終点をグリッドに合わせました（ずれ 0.20 フレーム）');
+  assert.equal(text.get(5), 'グリッドに合わせました（ずれ 0.01 フレーム未満）');
+  assert.equal(text.has(6), false);
+  assert.equal(text.has(7), false, 'わざと置いた位置は、一覧に出さない');
+  assert.equal(text.has(8), false);
+  // 大きくしても、48 分・64 分の位置は動かさない
+  const wide = await fixRun(makeCtx({ notes, params: { within: 10 } }));
+  assert.deepEqual(wide.notes.map(n => n.id).sort(), [1, 2, 3, 4, 5]);
+
+  // 0.5 フレームまでなら、192 分 1 つぶんのずれ（0.625 フレーム）は動かさない
+  const half = await fixRun(makeCtx({ notes, params: { within: 0.5 } }));
+  assert.deepEqual(half.notes.map(n => n.id), [1, 5, 4]);
+  assert.deepEqual(half.select, [3, 2]);
+  // 終点を合わせない
+  const heads = await fixRun(makeCtx({ notes, params: { ends: false } }));
+  assert.deepEqual(heads.notes.map(n => n.id), [1, 5, 2]);
+  // 48 分なら、2.1 フレームのノートも 48 分の位置（0.4 フレーム）へ。64 分の終点は動かさない
+  const g48 = await fixRun(makeCtx({ notes, params: { grid: 48 } }));
+  assert.deepEqual(g48.notes.map(n => n.id), [1, 5, 3, 2, 4]);
+  assert.deepEqual(g48.select, [], '全部合ったら、選択を外す（次に動かすとき、全部を見る）');
+  assert.equal(g48.report.summary.at(-1), '48 分・64 分のグリッドに乗っているノート（フリーズの終点も）は、わざと置いたものとして動かしませんでした: 1 個');
+});
+
+test('グリッドに合わせる: 小節の終わりに近ければ、次の小節の頭へ。グリッドで割り切れない拍子（5/16 を 8 分で）でも、小節の終わりへ寄せる', async () => {
+  const r = await fixRun(makeCtx({ notes: [{ lane: 0, at: [0, 383, 384] }] }));
+  assert.deepEqual(r.notes.map(n => [n.measure, n.n, n.d]), [[1, 0, 1]]);
+
+  const ctx = makeCtx({ notes: [{ lane: 0, at: [0, 371, 1200] }, { lane: 1, at: [0, 151, 1200] }], params: { grid: 8, within: 2 } });
+  ctx.timeline.sigs = [{ measure: 0, beats: 5, unit: 16 }];
+  const odd = await fixRun(ctx);
+  assert.deepEqual(odd.notes.map(n => [n.id, n.measure, n.n, n.d]), [[2, 0, 1, 8], [1, 1, 0, 1]]);
+});
+
+test('グリッドに合わせる: 動かすと同じレーンのノートと同じフレームになる・フリーズの長さが 0 になるノートは、動かさずに知らせる', async () => {
+  const notes = [
+    { lane: 0, at: [0, 1, 4] }, // フレーム 30
+    { lane: 0, at: [0, 103, 400] }, // 30.9 → 31。合わせると 30 で重なる
+    { lane: 1, at: [0, 101, 200], end: [0, 77, 150] }, // 60.6 → 61 から 61.6 → 62。両方 60 になる
+    { lane: 2, at: [0, 101, 200] }, // ほかのレーンは動かす
+  ];
+  const r = await fixRun(makeCtx({ notes, params: { within: 2 } }));
+  assert.deepEqual(r.notes.map(n => n.id), [4]);
+  assert.deepEqual(r.select, [2, 3]);
+  const text = new Map(r.report.items.map(i => [i.noteId, i.text]));
+  assert.equal(text.get(2), 'ほかのノートと重なるので、動かしていません');
+  assert.equal(text.get(3), 'フリーズの長さが 0 になるので、動かしていません');
+  assert.deepEqual(r.report.summary, ['グリッドに合わせたノート: 1 個', 'ほかのノートと重なる・フリーズの長さが 0 になるので、動かさなかったノート: 2 個']);
+
+  // 前から同じフレームにある 2 つ（取り込んだ譜面など）は、どちらを動かしても重なるので、動かさない
+  const both = await fixRun(makeCtx({ notes: [{ lane: 0, at: [0, 250001, 1000000] }, { lane: 0, at: [0, 250002, 1000000] }] }));
+  assert.deepEqual(both.notes, []);
+  assert.deepEqual(both.select, [1, 2]);
+  assert.equal(both.message, '合わせるノートはありません');
+});
+
+test('グリッドに合わせる: 重なりは、曲の頭から数えたフレームで見る（BPM が変わったあとも、前の BPM の長さを足して数える）', async () => {
+  // 1 小節目は BPM 137（105.1 フレーム）、2 小節目から BPM 120（全音符 = 120 フレーム）。
+  // 動かすノート（選んだもの）は 2 小節目の 1/4 から 0.3 フレーム後ろ → 1/4（135.1 → 135）。同じレーンの、選んでいないノートは 0.45 フレーム後ろ（135.56 → 136）。
+  // 前の小節の長さを数え忘れると、どちらも 30 フレームになって、重なると見てしまう
+  const notes = [{ lane: 0, at: [1, 101, 400], selected: true }, { lane: 0, at: [1, 203, 800] }];
+  const r = await fixRun(makeCtx({ notes, bpms: [{ at: [0], bpm: 137 }, { at: [1], bpm: 120 }] }));
+  assert.deepEqual(r.notes.map(n => [n.id, n.measure, n.n, n.d]), [[1, 1, 1, 4]]);
+  assert.equal(r.report.items[0].text, 'グリッドに合わせました（ずれ 0.30 フレーム）');
+});
+
+/** 返ってきた notes を、makeCtx の notes（at・end の配列）に当てはめる */
+const applyNotes = (spec, result) => {
+  const byId = new Map((result.notes ?? []).map(n => [n.id, n]));
+  return spec.map(x => {
+    const e = byId.get(x.id);
+    if (!e) return x;
+    return { ...x, at: [e.measure, e.n, e.d], ...(e.end ? { end: [e.end.measure, e.end.n, e.end.d] } : {}) };
+  });
+};
+const frzFrames = ctx => ctx.chart.notes.filter(n => n.end).sort((a, b) => a.id - b.id).map(n => n.end.frame - n.frame);
+
+test('グリッドに合わせる: 「フリーズの長さをそろえる」で 1 フレームずらした終点は、元の位置で見る。元の位置が乗っていれば、そのまま（チェックでも数えない）', async () => {
+  // 全音符を 192 × 65536 に分けた位置で、番号を 256 で割った余りが奇数（あちらの印）。余り 1 は「元の終点から 192 分で 0 個後ろ」＝元は 1/16
+  const DEN = 192 * 65536;
+  const notes = [
+    { id: 1, lane: 0, at: [1], end: [1, 12 * 65536 + 1, DEN] }, // 元の終点は 1/16（乗っている）
+    { id: 2, lane: 1, at: [2], end: [2, 12 * 65536 + 4, DEN] }, // 余りが偶数＝印ではない
+    { id: 3, lane: 2, at: [3], end: [3, 12 * 65536 + 3, DEN] }, // 余り 3 ＝元の終点から 192 分 1 つ後ろ＝元は 11/192（乗っていない）
+    { id: 4, lane: 3, at: [4, 103, 400], end: [4, 60 * 65536 + 1, DEN] }, // 始点は 0.9 フレームずれていて（合わせると書き出すフレームが 1 つ前へ）、終点は印つき（元は 5/16 で乗っている）
+    { id: 5, lane: 4, at: [5, 101, 400], end: [5, 60 * 65536 + 1, DEN] }, // 始点は 0.3 フレームのずれ（合わせても書き出すフレームは同じ＝長さは変わらない）
+  ];
+  const r = await fixRun(makeCtx({ notes, params: { within: 2 } }));
+  const by = new Map(r.notes.map(n => [n.id, n]));
+  assert.deepEqual([...by.keys()].sort(), [2, 3, 4, 5]);
+  assert.deepEqual([by.get(3).end.measure, by.get(3).end.n, by.get(3).end.d], [3, 1, 16], '元の位置から近いグリッドへ（印は外れる）');
+  assert.match(r.report.items.find(i => i.noteId === 3).text, /^終点をグリッドに合わせました（ずれ 0\.6[23] フレーム）$/, 'ずれは元の位置から数える');
+  // 元の位置（11/192）と合わせる先（1/16）の間で BPM が 120 → 240 に変わる: ずれは 0.475 + 0.075 = 0.55 フレーム
+  const bp = await fixRun(makeCtx({ notes: [{ lane: 0, at: [3], end: [3, 12 * 65536 + 3, DEN] }], bpms: [{ at: [0], bpm: 120 }, { at: [3, 49, 800], bpm: 240 }], params: { within: 2 } }));
+  assert.deepEqual([bp.notes[0].end.n, bp.notes[0].end.d], [1, 16]);
+  assert.match(bp.report.items[0].text, /^終点をグリッドに合わせました（ずれ 0\.5[45] フレーム）$/, 'BPM の変わり目をまたいでも、元の位置から数える');
+  assert.deepEqual([by.get(4).n, by.get(4).d, by.get(4).end.n, by.get(4).end.d], [1, 4, 60 * 65536 + 1, DEN], '始点だけ合わせ、印つきの終点はそのまま');
+  assert.ok(r.report.summary.includes('「フリーズの長さをそろえる」で 1 フレームずらした終点（元の位置はグリッドに乗っている）は、そのままにしました: 3 個'));
+  assert.ok(r.report.summary.includes('「フリーズの長さをそろえる」で 1 フレームずらした終点のうち、元の位置がグリッドに乗っていないものも、グリッドに合わせました: 1 個'));
+  assert.ok(r.report.summary.includes('「フリーズの長さをそろえる」でそろえたフリーズの始点を合わせたので、長さが変わりました: 1 個'));
+  assert.ok(r.report.summary.includes('もう一度「フリーズの長さをそろえる」を押すと、長さをそろえ直せます'));
+  // チェック: 元の位置が乗っている 2 つは数えない。乗っていないものは、元の位置の細かさで挙げる
+  const c = await runPlugin(GC, makeCtx({ notes }), 'check');
+  assert.deepEqual(c.report.items, [{ noteId: 2, text: '終点が 12582912 分の位置' }, { noteId: 3, text: '終点が 192 分の位置' }, { noteId: 4, text: '400 分の位置' }, { noteId: 5, text: '400 分の位置' }]);
+  assert.ok(c.report.summary.includes('「フリーズの長さをそろえる」で 1 フレームずらした終点（元の位置はグリッドに乗っている）は、数えていません: 1 個'));
+});
+
+test('グリッドのチェック: 「フリーズの長さをそろえる」をかけたあとも、24 分のフリーズの終点は 16 分では挙がる（本物の結果で）', async () => {
+  // BPM 140: 24 分は 6.43 フレーム。0 → 1/24 と 1/16 → 5/48 は、同じ音価で長さが 6 と 7 に分かれる
+  const spec = [{ id: 1, lane: 0, at: [0], end: [0, 1, 24] }, { id: 2, lane: 1, at: [0, 1, 16], end: [0, 5, 48] }];
+  const bpms = [{ at: [0], bpm: 140 }];
+  const fl = await runPlugin(pluginFile('freeze-length'), makeCtx({ notes: spec, bpms }));
+  const after = applyNotes(spec, fl);
+  assert.ok(after.some(x => x.end[2] > 192), 'あちらが終点をずらした');
+  const c = await runPlugin(GC, makeCtx({ notes: after, bpms }), 'check');
+  assert.deepEqual(c.report.items.map(i => i.noteId), [1, 2]);
+  assert.ok(c.report.items.every(i => /^終点が (24|48) 分の位置$/.test(i.text)), JSON.stringify(c.report.items));
+});
+
+test('グリッドに合わせる: 「フリーズの長さをそろえる」のあとに合わせても、あちらをもう一度押すと、長さがそろい直る（本物の結果で）', async () => {
+  // BPM 137 の 16 分のフリーズ 24 本。3 本に 1 本は、全体が 192 分 1 つ後ろにずれている（取り込みのずれ）
+  const bpms = [{ at: [0], bpm: 137 }];
+  const spec = Array.from({ length: 24 }, (_, i) => {
+    const k = i * 2;
+    const off = i % 3 === 0 ? 1 : 0;
+    return { id: i + 1, lane: 0, at: [Math.floor(k / 16), (k % 16) * 12 + off, 192], end: [Math.floor((k + 1) / 16), ((k + 1) % 16) * 12 + off, 192] };
+  });
+  const FL = pluginFile('freeze-length');
+  const s1 = applyNotes(spec, await runPlugin(FL, makeCtx({ notes: spec, bpms })));
+  const s2 = applyNotes(s1, await fixRun(makeCtx({ notes: s1, bpms })));
+  // 全部の始点・印の無い終点がグリッドに乗る
+  const c = await runPlugin(GC, makeCtx({ notes: s2, bpms }), 'check');
+  assert.deepEqual(c.report.items, [], JSON.stringify(c.report.items));
+  const s3 = applyNotes(s2, await runPlugin(FL, makeCtx({ notes: s2, bpms })));
+  assert.equal(new Set(frzFrames(makeCtx({ notes: s3, bpms }))).size, 1, `長さ: ${frzFrames(makeCtx({ notes: s3, bpms }))}`);
+});
+
+test('グリッドに合わせる: ずれがちょうど指定のフレーム数のノートは動かさない。速い曲の 24 分・64 分は動かさず、192 分のずれは動かす', async () => {
+  // BPM 120 で 1/4 から 1/120（ちょうど 1 フレーム）
+  const just = await fixRun(makeCtx({ notes: [{ lane: 0, at: [0, 31, 120] }] }));
+  assert.deepEqual(just.notes, []);
+  assert.deepEqual(just.select, [1]);
+  const over = await fixRun(makeCtx({ notes: [{ lane: 0, at: [0, 31, 120] }], params: { within: 1.01 } }));
+  assert.deepEqual(over.notes.map(n => [n.n, n.d]), [[1, 4]]);
+  // BPM 300 の 24 分は 16 分からちょうど 1 フレーム・BPM 240 の 64 分は 0.94 フレーム（わざと置いた位置）。192 分 1 つ（0.25 フレーム）は取り込みのずれ
+  const fast = await fixRun(makeCtx({ notes: [{ lane: 0, at: [0, 1, 24] }, { lane: 1, at: [0, 5, 64] }, { lane: 2, at: [0, 49, 192] }], bpms: [{ at: [0], bpm: 300 }], params: { within: 2 } }));
+  assert.deepEqual(fast.notes.map(n => [n.id, n.n, n.d]), [[3, 1, 4]]);
+  assert.deepEqual(fast.select, []);
+  assert.ok(fast.report.summary.includes('48 分・64 分のグリッドに乗っているノート（フリーズの終点も）は、わざと置いたものとして動かしませんでした: 2 個'));
+});
+
+test('グリッドに合わせる: 同じ位置へ寄る組がとても多い大きな譜面でも、すぐ終わる', async () => {
+  // 1 レーンに 2 万個。うち 2,000 組は、同じグリッドの位置（1/4）へ前後から寄る 2 つ（0.6 フレームずつ。取り込みで二重になったノートなど）。
+  // BPM 120 で 49/200 は 29.4 フレーム、1/4 は 30、51/200 は 30.6 → どちらか 1 つなら動かせる
+  const notes = [];
+  for (let i = 0; i < 16000; i++) notes.push({ lane: 0, at: [i, 0, 1] });
+  for (let i = 0; i < 2000; i++) {
+    notes.push({ lane: 0, at: [i, 51, 200] });
+    notes.push({ lane: 0, at: [i, 49, 200] });
+  }
+  const t0 = Date.now();
+  const r = await fixRun(makeCtx({ notes }));
+  const ms = Date.now() - t0;
+  assert.ok(ms < 5000, `${ms} ms`);
+  assert.equal(r.notes.length, 2000, '組ごとに 1 つだけ動かす');
+  assert.equal(r.select.length, 2000);
+  assert.equal(new Set(r.notes.map(n => n.measure)).size, 2000);
+  // レーンの全体にかかる長いフリーズ（取り込んだ譜面の前からの重なり）の中に、ずれたノートが 2,000 個
+  const inner = [{ lane: 0, at: [0], end: [20000] }];
+  for (let i = 1; i < 20000; i++) inner.push({ lane: 0, at: i % 10 === 0 ? [i, 1001, 4000] : [i] });
+  const t1 = Date.now();
+  const r2 = await fixRun(makeCtx({ notes: inner }));
+  assert.ok(Date.now() - t1 < 5000, `${Date.now() - t1} ms`);
+  assert.deepEqual([r2.notes.length, r2.select.length], [0, 1999]);
+  assert.ok(r2.report.summary.includes('ほかのノートと重なる・フリーズの長さが 0 になるので、動かさなかったノート: 1999 個'), JSON.stringify(r2.report.summary));
+  // 終点と次の始点が同じフレームのフリーズが、鎖のように 2 万個（前からの重なり。全部ずれている）
+  const chain = [];
+  for (let i = 0; i < 20000; i++) chain.push({ lane: 0, at: [Math.floor(i / 8), (i % 8) * 125000 + 1, 1000000], end: [Math.floor((i + 1) / 8), ((i + 1) % 8) * 125000 + 1, 1000000] });
+  const t2 = Date.now();
+  const r3 = await fixRun(makeCtx({ notes: chain }));
+  assert.ok(Date.now() - t2 < 5000, `${Date.now() - t2} ms`);
+  assert.deepEqual([r3.notes.length, r3.select.length], [0, 20000]);
+});
+
+test('グリッドに合わせる: 重なりの解き方は、1 つずつ外して頭から確かめ直す形と、同じノートを動かす（ランダムな譜面 600 通り）', async () => {
+  // 1 つずつ外す形（遅いが、決め方の手本）に入れ替えた写しを作る
+  const src = readFileSync(GC, 'utf8');
+  const from = src.indexOf('      for (;;) {\n        const list = laneNotes.map(spanOf)');
+  const endMark = '        if (dropped === 0) break;\n      }\n';
+  const to = src.indexOf(endMark, from);
+  assert.ok(from > 0 && to > from, '重なりを解く所が見つかる');
+  const oneByOne = `      for (;;) {
+        const list = laneNotes.map(spanOf).sort((a, b) => a.headBeat - b.headBeat || a.endBeat - b.endBeat);
+        let maxAll = -Infinity;
+        let maxMoved = -Infinity;
+        let mSpan = null;
+        let hit = false;
+        for (const x of list) {
+          const short = x.moved && x.freeze && x.lastMin <= x.headMax;
+          if (short || (x.moved && x.headMin <= maxAll)) { drop(x.id, short ? t.short : t.overlap); hit = true; break; }
+          if (x.headMin <= maxMoved) { drop(mSpan.id, t.overlap); hit = true; break; }
+          maxAll = Math.max(maxAll, x.lastMax);
+          if (x.moved && x.lastMax > maxMoved) { maxMoved = x.lastMax; mSpan = x; }
+        }
+        if (!hit) break;
+      }
+`;
+  const refFile = join(mkdtempSync(join(tmpdir(), 'grid-check-ref-')), 'grid-check.js');
+  writeFileSync(refFile, src.slice(0, from) + oneByOne + src.slice(to + endMark.length));
+  // 種つきの乱数（mulberry32）
+  let seed = 20261221;
+  const rnd = () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let x = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x;
+    return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
+  };
+  const pick = a => a[Math.floor(rnd() * a.length)];
+  const D = 1000000;
+  // 全音符 w（小節は 4/4 ＝ 全音符 1 つ）→ [小節, n, d]
+  const at = w => {
+    const m = Math.floor(w);
+    return [m, Math.round((w - m) * D), D];
+  };
+  let moved = 0;
+  let diff = 0;
+  for (let round = 0; round < 600; round++) {
+    const bpm = pick([90, 120, 150, 200, 300]);
+    const frame = 1 / ((bpm / 240) * 60); // 1 フレームの全音符
+    const within = pick([1, 2, 5]);
+    const g = pick([16, 24]);
+    const notes = [];
+    const count = 6 + Math.floor(rnd() * 16);
+    for (let i = 0; i < count; i++) {
+      // グリッドの近く（指定の 1.2 倍までのずれ）。同じ位置の近くに寄るノートが多くなるように、少ない位置から選ぶ
+      const k = Math.floor(rnd() * 20);
+      const noise = (rnd() * 2 - 1) * within * 1.2 * frame;
+      const w = Math.max(0, k / g + noise);
+      if (rnd() < 0.45) {
+        const len = (1 + Math.floor(rnd() * (rnd() < 0.2 ? 10 : 3))) / g + (rnd() * 2 - 1) * within * 1.2 * frame;
+        if (len > 0) notes.push({ lane: 0, at: at(w), end: at(w + len) });
+        else notes.push({ lane: 0, at: at(w) });
+      } else notes.push({ lane: 0, at: at(w) });
+    }
+    const params = { grid: g, within };
+    const a = await fixRun(makeCtx({ notes, bpms: [{ at: [0], bpm }], params }));
+    const b = await runPlugin(refFile, makeCtx({ notes, bpms: [{ at: [0], bpm }], params }), 'fix');
+    moved += b.notes.length;
+    if (JSON.stringify(a.notes) !== JSON.stringify(b.notes)) diff++;
+  }
+  assert.equal(diff, 0, `動かした数 ${moved}`);
+  assert.ok(moved > 1000, `動かした数 ${moved}`);
+});
+
+test('グリッドに合わせる: 外したノートの元の位置で、あとのノートを止めすぎない。一部を動かしたノートは「わざと置いた」に数えない', async () => {
+  // BPM 120（全音符 = 120 フレーム）。全部レーン 0
+  const notes = [
+    { id: 1, lane: 0, at: [0, 1, 4] }, // 30（乗っている）
+    { id: 2, lane: 0, at: [0, 103, 400], end: [0, 3, 8] }, // 30.9 → 30 に寄せると 1 と重なる
+    { id: 3, lane: 0, at: [0, 379, 1200], end: [0, 173, 400] }, // 37.9..51.9 → 37.5..52.5 に寄せると、2 の元の位置（31..45）に重なる
+    { id: 4, lane: 0, at: [0, 133, 300] }, // 53.2 → 52.5（53）。3 を動かした先には重なるが、元の位置（..52）には重ならない
+  ];
+  const r = await fixRun(makeCtx({ notes }));
+  assert.deepEqual(r.notes.map(n => [n.id, n.n, n.d]), [[4, 7, 16]]);
+  assert.deepEqual(r.select, [2, 3]);
+  // 始点を合わせ、64 分の終点は動かさないフリーズは、「合わせた」にだけ数える
+  const p = await fixRun(makeCtx({ notes: [{ lane: 0, at: [0, 101, 400], end: [0, 49, 64] }] }));
+  assert.deepEqual(p.report.summary, ['グリッドに合わせたノート: 1 個']);
+});
+
+test('グリッドに合わせる: 選んでいるノートがあれば、その中だけを動かす。英語・韓国語でも動く', async () => {
+  const notes = [{ lane: 0, at: [0, 101, 400] }, { lane: 1, at: [1, 101, 400], selected: true }];
+  const r = await fixRun(makeCtx({ notes }));
+  assert.deepEqual(r.notes.map(n => n.id), [2]);
+  const en = await fixRun(makeCtx({ notes, lang: 'en' }), 'en');
+  assert.equal(en.message, 'Snapped 1 note to the grid');
+  assert.equal(en.report.items[0].text, 'Snapped to the grid (off by 0.30 frames)');
+  const ko = await fixRun(makeCtx({ notes, lang: 'ko' }), 'ko');
+  assert.equal(ko.message, '노트 1개를 그리드에 맞췄습니다');
+  assert.equal(en.report.summary[0], 'Notes snapped to the grid: 1');
 });
 
 // ---- パターンの偏り ----

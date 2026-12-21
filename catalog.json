@@ -41,17 +41,17 @@
     {
       "id": "grid-check",
       "file": "plugins/grid-check.js",
-      "version": "1.0.0",
-      "sha256": "9a8e640ee8396ca801437a0f195ece9d869030b093037c822305c10352542fa1",
+      "version": "1.1.0",
+      "sha256": "54179df1a5e1153cc0472d686e12600a406bb9e29e5d2a12273b6ce1683d33da",
       "name": {
         "ja": "グリッドのチェック",
         "en": "Grid check",
         "ko": "그리드 체크"
       },
       "description": {
-        "ja": "指定したグリッドに乗っていないノートを探して、選びます",
-        "en": "Finds the notes that are off the given grid and selects them",
-        "ko": "지정한 그리드에 맞지 않는 노트를 찾아서 선택합니다"
+        "ja": "指定したグリッドに乗っていないノートを探して、選びます。ずれの小さいノートは、グリッドに合わせられます",
+        "en": "Finds the notes that are off the given grid and selects them. Notes that are only slightly off can be snapped to the grid",
+        "ko": "지정한 그리드에 맞지 않는 노트를 찾아서 선택합니다. 조금만 어긋난 노트는 그리드에 맞출 수 있습니다"
       }
     },
     {
