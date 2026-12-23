@@ -103,6 +103,22 @@
       }
     },
     {
+      "id": "note-colors",
+      "file": "plugins/note-colors.js",
+      "version": "1.0.0",
+      "sha256": "4eb0fae4b89bbf8dd02afec404b9613f1b8f12141584da7178206c0b88191bf7",
+      "name": {
+        "ja": "音符の細かさで色分け",
+        "en": "Color notes by rhythm",
+        "ko": "음표 단위별 노트 색 구분"
+      },
+      "description": {
+        "ja": "ノートを、4分・8分・16分など、乗っている位置の細かさで色分けして見せます（DDR の「NOTE」のような見せ方）。変わるのはエディタの譜面の見た目だけで、作品の色や書き出しは変わりません",
+        "en": "Colors notes by the rhythm they fall on, such as 1/4, 1/8 or 1/16 (like the NOTE option in DDR). Only the look of the chart in the editor changes. The project's colors and the export are not affected",
+        "ko": "노트가 놓인 위치의 음표 단위(1/4, 1/8, 1/16 등)에 따라 색을 나누어 보여 줍니다(DDR의 NOTE 옵션과 비슷합니다). 에디터에서 채보가 보이는 모습만 바뀌며, 작품의 색과 내보내기는 바뀌지 않습니다"
+      }
+    },
+    {
       "id": "package-dos",
       "file": "plugins/package-dos.js",
       "version": "1.2.0",

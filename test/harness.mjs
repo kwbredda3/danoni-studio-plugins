@@ -115,6 +115,7 @@ export const makeTiming = ({ bpms = [{ at: [0], bpm: 120 }], fps = 60, offset = 
  * sprites（背景・マスクの行）は { kind: 'back' | 'mask', at: [小節, n, d], path, depth?, locale?, animationName?, animationDuration?, selected?, id? } の配列。
  * animations は、エディタが出すアニメーション名の選択肢（作品の CSS・本体・作品の中で使っている名前）
  * keychs（キー変化の行）は { at: [小節, n, d], text, fadeIn?, fadeOut?, atStart?, selected?, id? } の配列
+ * noteColors（ノートの色分けを表示中か）。書かなければ、ctx.noteColors は無い（前のエディタと同じ）
  * project（作品全体）は { title?, dos, charts? }。書かなければ、ctx.project は無い（前のエディタと同じ）
  */
 export const makeCtx = ({
@@ -132,6 +133,7 @@ export const makeCtx = ({
   fps = 60,
   offset = 0,
   project,
+  noteColors,
 } = {}) => {
   const timing = makeTiming({ bpms, fps, offset });
   const pos = timing.pos;
@@ -246,6 +248,7 @@ export const makeCtx = ({
     blankFrame: 200,
     startNumber: 0,
     params,
+    ...(noteColors === undefined ? {} : { noteColors }),
     ...(project ? { project: { title: project.title ?? '', dos: project.dos, charts: project.charts ?? [] } } : {}),
     log() {},
   };

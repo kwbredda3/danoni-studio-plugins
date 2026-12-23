@@ -1384,3 +1384,33 @@ test('フリーズの長さをそろえる: 伸ばせず、縮めると 0 フレ
     { noteId: 4, text: '縮めると長さが 0 フレームになるので、そろえていません' },
   ]);
 });
+
+// ---- 音符の細かさで色分け ----
+
+/** エディタの core/gridColors.ts と同じ決まり: 上から見て、はじめに乗った段の色 */
+const colorAt = (c, d) => c.steps.find(s => s.grid % d === 0)?.color ?? c.other;
+
+test('音符の細かさで色分け: DDR 風は、4分 赤・8分 青・16分 黄・そのほかは全部同じ緑', async () => {
+  const { noteColors: c, ...rest } = await runPlugin(pluginFile('note-colors'), makeCtx({ noteColors: false }));
+  assert.deepEqual(rest, {}, '譜面を変えるものは返さない');
+  const [red, blue, yellow, green] = [4, 8, 16, 12].map(d => colorAt(c, d));
+  assert.equal(new Set([red, blue, yellow, green]).size, 4);
+  for (const d of [1, 2]) assert.equal(colorAt(c, d), red);
+  for (const d of [3, 6, 24, 32, 48, 64, 5, 7, 192]) assert.equal(colorAt(c, d), green, `1/${d}`);
+});
+
+test('音符の細かさで色分け: 細かく分ける配色は、段ごとに別の色。色の形と段の数は、エディタが受け取る範囲', async () => {
+  const { noteColors: c } = await runPlugin(pluginFile('note-colors'), makeCtx({ noteColors: true, params: { palette: 'fine' } }));
+  const grids = [4, 8, 12, 16, 24, 32, 48, 64, 192];
+  assert.equal(new Set(grids.map(d => colorAt(c, d))).size, grids.length);
+  assert.equal(colorAt(c, 3), colorAt(c, 12), '3 連符は 12分');
+  assert.ok(c.steps.length <= 16);
+  for (const x of [...c.steps.map(s => s.color), c.other]) assert.match(x, /^#[0-9a-f]{6}$/);
+});
+
+test('音符の細かさで色分け: 対応していないエディタでは、一言だけ返す', async () => {
+  for (const lang of ['ja', 'en', 'ko']) {
+    const r = await runPlugin(pluginFile('note-colors'), makeCtx({ lang }));
+    assert.deepEqual(Object.keys(r), ['message']);
+  }
+});
